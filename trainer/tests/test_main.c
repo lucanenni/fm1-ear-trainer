@@ -225,6 +225,46 @@ static void test_degree_generate_and_evaluate(void)
     CHECK(q.item_id == TRAINER_DEGREE_ITEM_ID(TRAINER_SCALE_NATURAL_MINOR, 5));
 }
 
+static void test_degree_chromatic(void)
+{
+    trainer_degree_config_t cfg;
+    trainer_rng_t rng;
+    trainer_question_t q;
+    int8_t note;
+
+    CHECK(trainer_degree_count(TRAINER_SCALE_MAJOR) == 7);
+    CHECK(trainer_degree_count(TRAINER_SCALE_NATURAL_MINOR) == 7);
+    CHECK(trainer_degree_count(TRAINER_SCALE_CHROMATIC) == 12);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_MAJOR, 3), "3") == 0);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_CHROMATIC, 2), "b2") == 0);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_CHROMATIC, 7), "#4") == 0);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_CHROMATIC, 12), "7") == 0);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_CHROMATIC, 13), "?") == 0);
+    CHECK(strcmp(trainer_degree_name(TRAINER_SCALE_MAJOR, 8), "?") == 0);
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.scale_mask = TRAINER_SCALE_BIT(TRAINER_SCALE_CHROMATIC);
+    cfg.cadence_mask = TRAINER_CADENCE_BIT(TRAINER_CADENCE_I_IV_V_I);
+    cfg.degree_mask = 1u << (7 - 1);   /* chromatic degree 7 = #4, +6 semitones */
+    cfg.root_min = cfg.root_max = 60;
+    trainer_rng_seed(&rng, 5);
+
+    CHECK(trainer_degree_generate(&cfg, &rng, &q));
+    CHECK(q.answer.degree.scale_type == TRAINER_SCALE_CHROMATIC);
+    CHECK(q.answer.degree.degree == 7);
+    CHECK(q.answer.degree.target_note == 60 + 6);
+    /* the I-IV-V-I cadence stays diatonic (plain C major) even though the target is chromatic */
+    CHECK(q.events[0].note == 60 && q.events[1].note == 64 && q.events[2].note == 67);
+    CHECK(q.events[3].note == 65 && q.events[4].note == 69 && q.events[5].note == 72);
+    CHECK(q.events[6].note == 67 && q.events[7].note == 71 && q.events[8].note == 74);
+
+    note = 60 + 6;
+    CHECK(trainer_evaluate_played(&q, &note, 1, false) == TRAINER_CORRECT);
+    note = 60 + 5;
+    CHECK(trainer_evaluate_played(&q, &note, 1, false) == TRAINER_WRONG);
+    CHECK(q.item_id == TRAINER_DEGREE_ITEM_ID(TRAINER_SCALE_CHROMATIC, 7));
+}
+
 static void test_melody_generate_and_evaluate(void)
 {
     trainer_melody_config_t cfg;
@@ -441,6 +481,7 @@ int main(void)
     test_interval_evaluate();
     test_chord_generate_and_evaluate();
     test_degree_generate_and_evaluate();
+    test_degree_chromatic();
     test_melody_generate_and_evaluate();
     test_session_fixed();
     test_session_infinite();

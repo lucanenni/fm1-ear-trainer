@@ -34,8 +34,8 @@ static int st_load(uint32_t obj, void *dst, uint32_t max);
 /* ---------------------------------------------------------------- levels --- */
 /* Predefined levels per exercise (spec 3.5's own example for intervals: "L1 = 3a M, 5a G, 8a; L2
  * = aggiunge 4a G, 6a M"). Chord and degree levels follow the same idea: start with the easiest
- * handful, grow it. Sevenths (spec 3.1.2: "livello avanzato") and the melodic/harmonic extras
- * (spec 3.2) are left for Fase 4. */
+ * handful, grow it. The last chord/degree level is the "livello avanzato" spec 3.1.2/3.1.3 calls
+ * out by name: sevenths, and chromatic (non-diatonic) degrees. */
 static const uint8_t TR_IV_L1[] = {4, 7, 12};                        /* M3, P5, P8 */
 static const uint8_t TR_IV_L2[] = {4, 5, 7, 9, 12};                  /* + P4, M6 */
 static const uint8_t TR_IV_L3[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};   /* every interval in an octave */
@@ -47,14 +47,19 @@ static const uint8_t TR_CH_L1[] = {TRAINER_CHORD_MAJOR, TRAINER_CHORD_MINOR};
 static const uint8_t TR_CH_L2[] = {TRAINER_CHORD_MAJOR, TRAINER_CHORD_MINOR, TRAINER_CHORD_DIM, TRAINER_CHORD_AUG};
 static const uint8_t TR_CH_L3[] = {TRAINER_CHORD_MAJOR, TRAINER_CHORD_MINOR, TRAINER_CHORD_DIM, TRAINER_CHORD_AUG,
                                     TRAINER_CHORD_SUS2, TRAINER_CHORD_SUS4};
+static const uint8_t TR_CH_L4[] = {TRAINER_CHORD_MAJOR, TRAINER_CHORD_MINOR, TRAINER_CHORD_DIM, TRAINER_CHORD_AUG,
+                                    TRAINER_CHORD_SUS2, TRAINER_CHORD_SUS4, TRAINER_CHORD_MAJ7, TRAINER_CHORD_DOM7,
+                                    TRAINER_CHORD_MIN7, TRAINER_CHORD_M7B5, TRAINER_CHORD_DIM7};
 static const struct { const uint8_t *quality; uint8_t n; } TR_CH_LEVEL[] = {
     {TR_CH_L1, (uint8_t)NELEM(TR_CH_L1)}, {TR_CH_L2, (uint8_t)NELEM(TR_CH_L2)}, {TR_CH_L3, (uint8_t)NELEM(TR_CH_L3)},
+    {TR_CH_L4, (uint8_t)NELEM(TR_CH_L4)},
 };
 
 static const uint8_t TR_DG_L1[] = {TRAINER_SCALE_MAJOR};
 static const uint8_t TR_DG_L2[] = {TRAINER_SCALE_MAJOR, TRAINER_SCALE_NATURAL_MINOR};
+static const uint8_t TR_DG_L3[] = {TRAINER_SCALE_CHROMATIC};
 static const struct { const uint8_t *scale; uint8_t n; } TR_DG_LEVEL[] = {
-    {TR_DG_L1, (uint8_t)NELEM(TR_DG_L1)}, {TR_DG_L2, (uint8_t)NELEM(TR_DG_L2)},
+    {TR_DG_L1, (uint8_t)NELEM(TR_DG_L1)}, {TR_DG_L2, (uint8_t)NELEM(TR_DG_L2)}, {TR_DG_L3, (uint8_t)NELEM(TR_DG_L3)},
 };
 
 /* Multi-note melodic dictation (trainer_melody.h): level just grows the sequence length, since
@@ -93,7 +98,7 @@ static bool tr_generate_interval(uint32_t level, trainer_rng_t *rng, const train
 }
 static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[8], n = 0, i, pick, chosen;
+    uint32_t ids[16], n = 0, i, pick, chosen;
     trainer_chord_config_t cfg;
     for (i = 0; i < TR_CH_LEVEL[level].n; i++)
         ids[n++] = TRAINER_CHORD_ITEM_ID(TR_CH_LEVEL[level].quality[i], TRAINER_VOICING_BLOCK);
@@ -107,10 +112,10 @@ static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_
 }
 static bool tr_generate_degree(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[14], n = 0, s, d, pick, chosen;
+    uint32_t ids[24], n = 0, s, d, pick, chosen;
     trainer_degree_config_t cfg;
     for (s = 0; s < TR_DG_LEVEL[level].n; s++)
-        for (d = 1; d <= 7u; d++)
+        for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)TR_DG_LEVEL[level].scale[s]); d++)
             ids[n++] = TRAINER_DEGREE_ITEM_ID(TR_DG_LEVEL[level].scale[s], d);
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
@@ -528,9 +533,14 @@ static uint32_t tr_fmt_u32(char *b, uint32_t v)
     for (i = 0; i < n; i++) b[i] = tmp[n - 1u - i];
     return n;
 }
+static uint32_t tr_copy_str(char *dst, const char *src)
+{
+    uint32_t n = 0;
+    while (src[n]) { dst[n] = src[n]; n++; }
+    return n;
+}
 static const char *tr_answer_name(const trainer_question_t *q, char *buf)
 {
-    static const char *const DEG[7] = {"1", "2", "3", "4", "5", "6", "7"};
     switch (q->type) {
     case TRAINER_EX_INTERVAL: return trainer_interval_name(q->answer.interval.semitones);
     case TRAINER_EX_CHORD: return trainer_chord_quality_name((trainer_chord_quality_t)q->answer.chord.quality);
@@ -544,9 +554,10 @@ static const char *tr_answer_name(const trainer_question_t *q, char *buf)
         return buf;
     }
     default: {
-        const char *d = DEG[q->answer.degree.degree - 1u];
-        buf[0] = 'D'; buf[1] = 'E'; buf[2] = 'G'; buf[3] = 'R'; buf[4] = 'E'; buf[5] = 'E'; buf[6] = ' ';
-        buf[7] = d[0]; buf[8] = 0;
+        uint32_t len = tr_copy_str(buf, "DEGREE ");
+        len += tr_copy_str(buf + len, trainer_degree_name((trainer_scale_type_t)q->answer.degree.scale_type,
+                                                            q->answer.degree.degree));
+        buf[len] = 0;
         return buf;
     }
     }
@@ -564,10 +575,13 @@ static const char *tr_item_name(uint32_t id, char *buf)
         return trainer_chord_quality_name((trainer_chord_quality_t)((id >> 4) & 0xFFu));
     if (top == 0x4000u)
         return "MELODY";
-    buf[0] = 'D'; buf[1] = 'E'; buf[2] = 'G'; buf[3] = ' ';
-    buf[4] = (char)('1' + (id & 0xFu));
-    buf[5] = 0;
-    return buf;
+    {
+        uint32_t len = tr_copy_str(buf, "DEG ");
+        len += tr_copy_str(buf + len, trainer_degree_name((trainer_scale_type_t)((id >> 4) & 0xFFu),
+                                                            (uint8_t)((id & 0xFu) + 1u)));
+        buf[len] = 0;
+        return buf;
+    }
 }
 static void draw_trainer(void)
 {

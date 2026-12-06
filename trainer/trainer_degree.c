@@ -3,8 +3,25 @@
 /* semitone offsets of the 7 scale degrees from the tonic, within one octave */
 static const int8_t MAJOR_STEPS[7] = {0, 2, 4, 5, 7, 9, 11};
 static const int8_t MINOR_STEPS[7] = {0, 2, 3, 5, 7, 8, 10};
+/* TRAINER_SCALE_CHROMATIC: all 12 pitch classes, identity offsets */
+static const int8_t CHROMATIC_STEPS[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 
+static const char *const DIATONIC_NAMES[7] = {"1", "2", "3", "4", "5", "6", "7"};
+static const char *const CHROMATIC_NAMES[12] = {
+    "1", "b2", "2", "b3", "3", "4", "#4", "5", "b6", "6", "b7", "7"
+};
+
+/* the target note's pitch-class offsets: what degree_mask indexes into */
 static const int8_t *steps_of(trainer_scale_type_t s)
+{
+    if (s == TRAINER_SCALE_CHROMATIC)
+        return CHROMATIC_STEPS;
+    return (s == TRAINER_SCALE_NATURAL_MINOR) ? MINOR_STEPS : MAJOR_STEPS;
+}
+
+/* the cadence/drone's own key: always diatonic, even for chromatic-degree questions (see
+ * TRAINER_SCALE_CHROMATIC's doc comment) */
+static const int8_t *cadence_steps_of(trainer_scale_type_t s)
 {
     return (s == TRAINER_SCALE_NATURAL_MINOR) ? MINOR_STEPS : MAJOR_STEPS;
 }
@@ -39,18 +56,19 @@ bool trainer_degree_generate(const trainer_degree_config_t *cfg, trainer_rng_t *
 {
     uint32_t scale, cadence, degree_idx, root_span, n, i;
     int8_t root, target;
-    const int8_t *steps;
+    const int8_t *steps, *cadence_steps;
 
     if (!pick_from_mask(rng, cfg->scale_mask, TRAINER_SCALE_TYPE_COUNT, &scale))
         return false;
     if (!pick_from_mask(rng, cfg->cadence_mask, TRAINER_CADENCE_COUNT, &cadence))
         return false;
-    if (!pick_from_mask(rng, cfg->degree_mask, 7u, &degree_idx))
+    if (!pick_from_mask(rng, cfg->degree_mask, trainer_degree_count((trainer_scale_type_t)scale), &degree_idx))
         return false;
 
     root_span = (uint32_t)(cfg->root_max - cfg->root_min) + 1u;
     root = (int8_t)(cfg->root_min + (int)trainer_rng_range(rng, root_span));
     steps = steps_of((trainer_scale_type_t)scale);
+    cadence_steps = cadence_steps_of((trainer_scale_type_t)scale);
     target = (int8_t)(root + steps[degree_idx]);
 
     n = 0;
@@ -59,7 +77,7 @@ bool trainer_degree_generate(const trainer_degree_config_t *cfg, trainer_rng_t *
         uint32_t c;
         for (c = 0; c < 4u; c++) {
             int8_t triad[3];
-            triad_at(steps, root, DEGREES[c], triad);
+            triad_at(cadence_steps, root, DEGREES[c], triad);
             for (i = 0; i < 3u; i++) {
                 out->events[n].note = triad[i];
                 out->events[n].start_step = (uint8_t)c;
@@ -92,4 +110,17 @@ bool trainer_degree_generate(const trainer_degree_config_t *cfg, trainer_rng_t *
 uint8_t trainer_degree_pc_from_c(trainer_scale_type_t scale, uint8_t degree)
 {
     return (uint8_t)steps_of(scale)[degree - 1u];
+}
+
+uint32_t trainer_degree_count(trainer_scale_type_t scale)
+{
+    return (scale == TRAINER_SCALE_CHROMATIC) ? 12u : 7u;
+}
+
+const char *trainer_degree_name(trainer_scale_type_t scale, uint8_t degree)
+{
+    uint32_t count = trainer_degree_count(scale);
+    if (!degree || degree > count)
+        return "?";
+    return (scale == TRAINER_SCALE_CHROMATIC) ? CHROMATIC_NAMES[degree - 1u] : DIATONIC_NAMES[degree - 1u];
 }

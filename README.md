@@ -47,9 +47,10 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   (`felucca/build.sh`) needs a few more wiring changes first (see the note in the Phase 2 commit
   message) and, obviously, a device to test on.
 - **Phase 4 — polish**: in progress. Done so far: a per-exercise Elo-like rating, flash
-  persistence with retry-on-wrong, a multi-note melody exercise, keybed LED feedback, and
-  fixed-length sessions (10/20/50/infinite) with an end-of-session summary. Still open: advanced
-  chord/degree levels (sevenths, chromaticism), adjustable timbre/tempo/feedback volume, Italian
+  persistence with retry-on-wrong, a multi-note melody exercise, keybed LED feedback,
+  fixed-length sessions (10/20/50/infinite) with an end-of-session summary, and an advanced
+  chord level (sevenths: maj7/dom7/min7/m7b5/dim7) and degree level (all 12 chromatic degrees,
+  not just the 7 diatonic ones). Still open: adjustable timbre/tempo/feedback volume, Italian
   strings.
 
 ## Building it yourself
