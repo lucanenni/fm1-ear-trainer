@@ -18,6 +18,7 @@ typedef struct { uint32_t item_id, attempts, correct; } trainer_item_stat_t;
 typedef struct {
     trainer_item_stat_t items[TRAINER_STATS_MAX_ITEMS];
     uint32_t count;
+    uint32_t rating[TRAINER_EX_COUNT];   /* trainer_stats_rating_update() below */
 } trainer_stats_t;
 
 void trainer_stats_init(trainer_stats_t *st);
@@ -38,6 +39,19 @@ uint32_t trainer_stats_weight(const trainer_stats_t *st, uint32_t item_id);
  * count must be > 0. Returns the index into item_ids that was picked. */
 uint32_t trainer_stats_pick_weighted(const trainer_stats_t *st, const uint32_t *item_ids,
                                       uint32_t count, trainer_rng_t *rng);
+
+/* A per-exercise, Elo-like skill rating (not literature Elo: no logarithms, just the same shape,
+ * kept simple and documented like trainer_stats_weight() above). A question's level stands in for
+ * an opponent's rating (TRAINER_RATING_BASE + level * TRAINER_RATING_LEVEL_STEP); the player's
+ * rating is nudged towards or away from it by TRAINER_RATING_K times how much the result differs
+ * from what that gap predicted — clamped to a +-400 gap, same as standard Elo, so a mismatched
+ * level (very easy or very hard for the current rating) never swings it by more than one K. Floor
+ * of 100 so a long losing streak can't wrap or go negative. */
+#define TRAINER_RATING_BASE 1000u
+#define TRAINER_RATING_LEVEL_STEP 200u
+#define TRAINER_RATING_K 32u
+#define TRAINER_RATING_MIN 100u
+void trainer_stats_rating_update(trainer_stats_t *st, trainer_exercise_t ex, uint32_t level, bool correct);
 
 /* Flat, versioned serialization for the firmware's flash storage layer to write/read as an opaque
  * blob (little-endian, architecture-independent). Returns the number of bytes written/needed;

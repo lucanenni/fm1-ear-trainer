@@ -332,17 +332,65 @@ static void test_stats_serialize_roundtrip(void)
     trainer_stats_record(&a, 10, false);
     trainer_stats_record(&a, 20, true);
 
+    trainer_stats_rating_update(&a, TRAINER_EX_INTERVAL, 0u, true);
+
     n = trainer_stats_serialize(&a, buf, sizeof buf);
-    CHECK(n == 8u + 2u * 12u);
+    CHECK(n == 8u + 2u * 12u + 4u * (size_t)TRAINER_EX_COUNT);
     CHECK(trainer_stats_serialize(&a, buf, n - 1u) == 0);
 
     CHECK(trainer_stats_deserialize(&b, buf, n));
     CHECK(b.count == a.count);
     CHECK(trainer_stats_weight(&b, 10) == trainer_stats_weight(&a, 10));
     CHECK(trainer_stats_weight(&b, 20) == trainer_stats_weight(&a, 20));
+    CHECK(b.rating[TRAINER_EX_INTERVAL] == a.rating[TRAINER_EX_INTERVAL]);
+    CHECK(b.rating[TRAINER_EX_CHORD] == a.rating[TRAINER_EX_CHORD]);
 
     buf[0] ^= 0xFFu;
     CHECK(!trainer_stats_deserialize(&b, buf, n));
+}
+
+static void test_stats_rating_update(void)
+{
+    trainer_stats_t a;
+
+    trainer_stats_init(&a);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE);
+
+    /* an even match (level's opponent rating == the player's): a win nudges it up, a loss down,
+     * by the same amount either way (the gap is 0, so expected is exactly half) */
+    trainer_stats_rating_update(&a, TRAINER_EX_INTERVAL, 0u, true);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE + TRAINER_RATING_K / 2u);
+    trainer_stats_init(&a);
+    trainer_stats_rating_update(&a, TRAINER_EX_INTERVAL, 0u, false);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE - TRAINER_RATING_K / 2u);
+
+    /* a much harder level (gap clamped to +400): winning swings it up by a full K, no more (an
+     * even harder level still only clamps at the same +400 gap) */
+    trainer_stats_init(&a);
+    trainer_stats_rating_update(&a, TRAINER_EX_INTERVAL, 10u, true);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE + TRAINER_RATING_K);
+
+    /* heavily favored (gap clamped to -400 the other way): losing costs the same full K */
+    trainer_stats_init(&a);
+    a.rating[TRAINER_EX_INTERVAL] = TRAINER_RATING_BASE + 1000u;
+    trainer_stats_rating_update(&a, TRAINER_EX_INTERVAL, 0u, false);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE + 1000u - TRAINER_RATING_K);
+
+    /* exercises keep separate ratings */
+    trainer_stats_init(&a);
+    trainer_stats_rating_update(&a, TRAINER_EX_CHORD, 0u, true);
+    CHECK(a.rating[TRAINER_EX_INTERVAL] == TRAINER_RATING_BASE);
+    CHECK(a.rating[TRAINER_EX_CHORD] == TRAINER_RATING_BASE + TRAINER_RATING_K / 2u);
+
+    /* never underflows below the floor even after many losses (each step's own gap clamp already
+     * limits it to TRAINER_RATING_K; TRAINER_RATING_MIN is just the hard backstop) */
+    trainer_stats_init(&a);
+    {
+        int i;
+        for (i = 0; i < 500; i++)
+            trainer_stats_rating_update(&a, TRAINER_EX_DEGREE, 0u, false);
+    }
+    CHECK(a.rating[TRAINER_EX_DEGREE] >= TRAINER_RATING_MIN);
 }
 
 int main(void)
@@ -357,6 +405,7 @@ int main(void)
     test_session_infinite();
     test_stats_weight_and_pick();
     test_stats_serialize_roundtrip();
+    test_stats_rating_update();
 
     printf("%d/%d checks passed\n", g_count - g_fail, g_count);
     return g_fail ? 1 : 0;

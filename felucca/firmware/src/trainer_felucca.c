@@ -213,7 +213,7 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_MAX (6u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u)
+#define TR_PERSIST_MAX (6u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
 {
@@ -248,6 +248,10 @@ static void tr_enter(void)
 {
     if (!tr_rng.state) {                     /* trainer_rng_t's only field; 0 only before the first seed */
         trainer_rng_seed(&tr_rng, fm1_ms | 1u);
+        trainer_stats_init(&tr_stats);       /* the default (and the fallback if nothing is restored
+                                               * below): BSS zero-init is not good enough on its own
+                                               * since trainer_stats_rating_update()'s baseline is
+                                               * TRAINER_RATING_BASE, not 0 */
 #if FELUCCA_FLASH
         tr_load_persisted();                 /* once per power-on: restore stats + exercise/level */
 #endif
@@ -307,6 +311,7 @@ static void tr_answer_poll(void)
     tr_prev_held_mask = 0;
     r = trainer_session_answer_played(&tr_sess, ans, n, true, fm1_ms);
     trainer_stats_record(&tr_stats, tr_sess.current.item_id, r == TRAINER_CORRECT);
+    trainer_stats_rating_update(&tr_stats, tr_cfg.ex, tr_cfg.level, r == TRAINER_CORRECT);
     tr_feedback_t0 = fm1_ms;
     if (r != TRAINER_CORRECT)
         tr_schedule_play(&tr_sess.current);             /* spec 3.4 step 4: wrong -> hear the correct answer */
@@ -367,7 +372,10 @@ static void draw_trainer(void)
     uint32_t len;
     lcd_fill(0, 0, 240, 240, T_BG);
     draw_text_box(0, 10, 240, &AF_M, TR_EX_NAME[tr_cfg.ex], T_TEXT, 1);
-    buf[0] = 'L'; buf[1] = (char)('1' + tr_cfg.level); buf[2] = 0;
+    buf[0] = 'L'; buf[1] = (char)('1' + tr_cfg.level);
+    buf[2] = ' '; buf[3] = ' '; buf[4] = ' '; buf[5] = 'E'; buf[6] = 'L'; buf[7] = 'O'; buf[8] = ' ';
+    len = 9u + tr_fmt_u32(buf + 9, tr_stats.rating[tr_cfg.ex]);
+    buf[len] = 0;
     draw_text_box(0, 30, 240, &AF_S, buf, T_MID, 1);
     if (tr_sess.state == TRAINER_SESSION_FEEDBACK) {
         int ok = tr_sess.last_result == TRAINER_CORRECT;
