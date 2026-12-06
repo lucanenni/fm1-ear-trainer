@@ -151,13 +151,51 @@ static const struct { uint8_t preset; const char *name; } TR_TIMBRE[] = {
 static const uint32_t TR_TEMPO_MS[] = {160u, 240u, 320u, 480u};   /* ms per abstract step */
 static const uint32_t TR_FB_VEL[] = {40u, 70u, 100u, 127u};
 
+/* spec 3.8: English by default, with a structure that allows adding Italian. Cycled with EN_K3.
+ * Covers this file's own UI text (exercise names, hints, status words); the pure trainer/ core's
+ * interval/chord/degree names (trainer_interval_name() etc.) stay as their short music-notation
+ * symbols (M3, Sus4, b2...) in both languages, same as sheet music would. */
+typedef enum { TR_LANG_EN = 0, TR_LANG_IT, TR_LANG_COUNT } trainer_lang_t;
+static const char *const TR_EX_NAME[TR_LANG_COUNT][TRAINER_EX_COUNT] = {
+    {"INTERVAL", "CHORD", "DEGREE", "MELODY"},
+    {"INTERVALLO", "ACCORDO", "GRADO", "MELODIA"},
+};
+static const char *const TR_EX_HINT[TR_LANG_COUNT][TRAINER_EX_COUNT] = {
+    {
+        "PLAY THE INTERVAL FROM C",
+        "PLAY ALL CHORD NOTES TOGETHER",
+        "PLAY THE DEGREE FROM C",
+        "PLAY EACH NOTE IN ORDER",
+    }, {
+        "SUONA L'INTERVALLO DA DO",
+        "SUONA L'ACCORDO INSIEME",
+        "SUONA IL GRADO DA DO",
+        "SUONA LE NOTE IN ORDINE",
+    },
+};
+typedef enum {
+    TR_S_SESSION_DONE, TR_S_CORRECT, TR_S_WRONG, TR_S_LISTENING, TR_S_YOUR_ANSWER,
+    TR_S_DONE_FOOTER, TR_S_ASKING_FOOTER, TR_S_MISS, TR_S_AVG, TR_S_DEGREE, TR_S_DEG_ABBR, TR_S_LEN, TR_S_INF,
+    TR_S_COUNT
+} tr_str_id_t;
+static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
+    {
+        "SESSION DONE", "CORRECT", "WRONG", "LISTEN...", "YOUR ANSWER",
+        "PLAY=NEW SESSION  HOME=EXIT", "PLAY=AGAIN  REC=ANSWER  HOME=EXIT", "MISS ", "AVG ", "DEGREE ", "DEG ", "LEN:", "INF",
+    }, {
+        "SESSIONE FINITA", "GIUSTO", "SBAGLIATO", "ASCOLTA...", "RISPOSTA",
+        "PLAY=NUOVA SESSIONE  HOME=ESCI", "PLAY=RIPETI  REC=RISPOSTA  HOME=ESCI", "ERRORE ", "MEDIA ", "GRADO ", "GR ", "LUNGH:", "INF",
+    },
+};
+
 static trainer_rng_t tr_rng;
 static trainer_stats_t tr_stats;
 static trainer_session_t tr_sess;
 static struct {
     trainer_exercise_t ex; uint32_t level; uint32_t total_questions;
     uint32_t timbre, tempo, fb_vel;             /* indices into TR_TIMBRE/TR_TEMPO_MS/TR_FB_VEL */
-} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u};
+    uint32_t lang;                               /* trainer_lang_t */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, TR_LANG_EN};
 
 /* Session length (spec 3.5: "sessione di N domande (10/20/50/infinita)"), cycled with the
  * ALGORITHM encoder (free while the Trainer overlay is up: ui_input.c's ui.trainer check returns
@@ -203,6 +241,7 @@ static uint32_t tr_copy_str(char *dst, const char *src)
     while (src[n]) { dst[n] = src[n]; n++; }
     return n;
 }
+static const char *tr_str(tr_str_id_t id) { return TR_STR[tr_cfg.lang][id]; }
 static void tr_apply_timbre(void)
 {
     apply_preset_to(&trk[TRAINER_TRACK], TR_TIMBRE[tr_cfg.timbre].preset);
@@ -322,7 +361,7 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_HDR 10u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel */
+#define TR_PERSIST_HDR 11u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang */
 #define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
@@ -342,6 +381,7 @@ static void tr_load_persisted(void)
         tr_cfg.timbre = buf[7] < NELEM(TR_TIMBRE) ? buf[7] : 2u;
         tr_cfg.tempo = buf[8] < NELEM(TR_TEMPO_MS) ? buf[8] : 2u;
         tr_cfg.fb_vel = buf[9] < NELEM(TR_FB_VEL) ? buf[9] : 2u;
+        tr_cfg.lang = buf[10] < (uint32_t)TR_LANG_COUNT ? buf[10] : TR_LANG_EN;
     }
 }
 static void tr_save_persisted(void)
@@ -357,6 +397,7 @@ static void tr_save_persisted(void)
     buf[7] = (uint8_t)tr_cfg.timbre;
     buf[8] = (uint8_t)tr_cfg.tempo;
     buf[9] = (uint8_t)tr_cfg.fb_vel;
+    buf[10] = (uint8_t)tr_cfg.lang;
     blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
         st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
@@ -572,6 +613,14 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
           tr_set_shown_buf[len] = 0;
           tr_set_shown_t0 = fm1_ms;
       } }
+    { int32_t s = panel_enc(EN_K3);                     /* spec 3.8: English by default, Italian selectable */
+      if (s) {
+          uint32_t len;
+          tr_cfg.lang = tr_index_step(tr_cfg.lang, s, (uint32_t)TR_LANG_COUNT);
+          len = tr_copy_str(tr_set_shown_buf, tr_cfg.lang == TR_LANG_IT ? "LANG: IT" : "LANG: EN");
+          tr_set_shown_buf[len] = 0;
+          tr_set_shown_t0 = fm1_ms;
+      } }
     if (!done) {
         tr_sched_poll();
         if (tr_cfg.ex == TRAINER_EX_MELODY)
@@ -599,13 +648,6 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
 }
 
 /* ------------------------------------------------------------------ draw --- */
-static const char *const TR_EX_NAME[TRAINER_EX_COUNT] = {"INTERVAL", "CHORD", "DEGREE", "MELODY"};
-static const char *const TR_EX_HINT[TRAINER_EX_COUNT] = {
-    "PLAY THE INTERVAL FROM C",
-    "PLAY ALL CHORD NOTES TOGETHER",
-    "PLAY THE DEGREE FROM C",
-    "PLAY EACH NOTE IN ORDER",
-};
 
 static const char *tr_answer_name(const trainer_question_t *q, char *buf)
 {
@@ -622,7 +664,7 @@ static const char *tr_answer_name(const trainer_question_t *q, char *buf)
         return buf;
     }
     default: {
-        uint32_t len = tr_copy_str(buf, "DEGREE ");
+        uint32_t len = tr_copy_str(buf, tr_str(TR_S_DEGREE));
         len += tr_copy_str(buf + len, trainer_degree_name((trainer_scale_type_t)q->answer.degree.scale_type,
                                                             q->answer.degree.degree));
         buf[len] = 0;
@@ -644,7 +686,7 @@ static const char *tr_item_name(uint32_t id, char *buf)
     if (top == 0x4000u)
         return "MELODY";
     {
-        uint32_t len = tr_copy_str(buf, "DEG ");
+        uint32_t len = tr_copy_str(buf, tr_str(TR_S_DEG_ABBR));
         len += tr_copy_str(buf + len, trainer_degree_name((trainer_scale_type_t)((id >> 4) & 0xFFu),
                                                             (uint8_t)((id & 0xFu) + 1u)));
         buf[len] = 0;
@@ -656,7 +698,7 @@ static void draw_trainer(void)
     char buf[32];
     uint32_t len;
     lcd_fill(0, 0, 240, 240, T_BG);
-    draw_text_box(0, 10, 240, &AF_M, TR_EX_NAME[tr_cfg.ex], T_TEXT, 1);
+    draw_text_box(0, 10, 240, &AF_M, TR_EX_NAME[tr_cfg.lang][tr_cfg.ex], T_TEXT, 1);
     buf[0] = 'L'; buf[1] = (char)('1' + tr_cfg.level);
     buf[2] = ' '; buf[3] = ' '; buf[4] = ' '; buf[5] = 'E'; buf[6] = 'L'; buf[7] = 'O'; buf[8] = ' ';
     len = 9u + tr_fmt_u32(buf + 9, tr_stats.rating[tr_cfg.ex]);
@@ -666,7 +708,7 @@ static void draw_trainer(void)
                                                           * is reached (tr_cfg.total_questions, EN_ALGO) */
         trainer_session_summary_t sum;
         trainer_session_summary(&tr_sess, &sum);
-        draw_text_box(0, 70, 240, &AF_L, "SESSION DONE", T_THEME, 1);
+        draw_text_box(0, 70, 240, &AF_L, tr_str(TR_S_SESSION_DONE), T_THEME, 1);
         len = tr_fmt_u32(buf, sum.correct);
         buf[len++] = '/';
         len += tr_fmt_u32(buf + len, sum.asked);
@@ -674,38 +716,39 @@ static void draw_trainer(void)
         len += tr_fmt_u32(buf + len, sum.pct_correct_permille / 10u);
         buf[len++] = '%'; buf[len] = 0;
         draw_text_box(0, 118, 240, &AF_M, buf, T_TEXT, 1);
-        buf[0] = 'A'; buf[1] = 'V'; buf[2] = 'G'; buf[3] = ' ';
-        len = 4u + tr_fmt_u32(buf + 4, sum.avg_response_ms);
+        len = tr_copy_str(buf, tr_str(TR_S_AVG));
+        len += tr_fmt_u32(buf + len, sum.avg_response_ms);
         buf[len++] = 'M'; buf[len++] = 'S'; buf[len] = 0;
         draw_text_box(0, 148, 240, &AF_S, buf, T_MID, 1);
         if (sum.has_worst_item) {
             char nb[8];
             const char *name = tr_item_name(sum.worst_item_id, nb);
             uint32_t k = 0;
-            buf[0] = 'M'; buf[1] = 'I'; buf[2] = 'S'; buf[3] = 'S'; buf[4] = ' ';
-            while (name[k] && k < 20u) { buf[5u + k] = name[k]; k++; }
-            buf[5u + k] = 0;
+            len = tr_copy_str(buf, tr_str(TR_S_MISS));
+            while (name[k] && k < 20u) { buf[len + k] = name[k]; k++; }
+            buf[len + k] = 0;
             draw_text_box(0, 172, 240, &AF_S, buf, T_WARN, 1);
         }
-        draw_text_box(0, 218, 240, &AF_S, "PLAY=NEW SESSION  HOME=EXIT", T_DIM, 1);
+        draw_text_box(0, 218, 240, &AF_S, tr_str(TR_S_DONE_FOOTER), T_DIM, 1);
         lcd_sync();
         return;
     }
     if (tr_sess.state == TRAINER_SESSION_FEEDBACK) {
         int ok = tr_sess.last_result == TRAINER_CORRECT;
-        draw_text_box(0, 84, 240, &AF_L, ok ? "CORRECT" : "WRONG", ok ? T_OK : T_WARN, 1);
+        draw_text_box(0, 84, 240, &AF_L, tr_str(ok ? TR_S_CORRECT : TR_S_WRONG), ok ? T_OK : T_WARN, 1);
         draw_text_box(0, 126, 240, &AF_M, tr_answer_name(&tr_sess.current, buf), T_THEME, 1);
     } else {
-        draw_text_box(0, 100, 240, &AF_M, tr_playing ? "LISTEN..." : "YOUR ANSWER", T_TEXT, 1);
+        draw_text_box(0, 100, 240, &AF_M, tr_str(tr_playing ? TR_S_LISTENING : TR_S_YOUR_ANSWER), T_TEXT, 1);
         if (!tr_playing) {
             if (tr_len_shown_t0 && fm1_ms - tr_len_shown_t0 < 1500u) {   /* ALGO just turned: show its new
                                                                           * value instead of the usual hint */
                 uint32_t n = TR_SESSION_LENGTHS[tr_session_length_index()];
-                buf[0] = 'L'; buf[1] = 'E'; buf[2] = 'N'; buf[3] = ':'; buf[4] = ' ';
+                len = tr_copy_str(buf, tr_str(TR_S_LEN));
+                buf[len++] = ' ';
                 if (n) {
-                    len = 5u + tr_fmt_u32(buf + 5, n);
+                    len += tr_fmt_u32(buf + len, n);
                 } else {
-                    buf[5] = 'I'; buf[6] = 'N'; buf[7] = 'F'; len = 8u;
+                    len += tr_copy_str(buf + len, tr_str(TR_S_INF));
                 }
                 buf[len] = 0;
                 draw_text_box(0, 130, 240, &AF_S, buf, T_THEME, 1);
@@ -713,7 +756,7 @@ static void draw_trainer(void)
                                                                                   * turned: same idea */
                 draw_text_box(0, 130, 240, &AF_S, tr_set_shown_buf, T_THEME, 1);
             } else {
-                draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.ex], T_MID, 1);
+                draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.lang][tr_cfg.ex], T_MID, 1);
             }
             if (tr_cfg.ex == TRAINER_EX_MELODY) {           /* live per-note progress: . pending, O right, X wrong */
                 uint32_t i, n = tr_sess.current.answer.melody.note_count, lc = 0;
@@ -731,6 +774,6 @@ static void draw_trainer(void)
     len += tr_fmt_u32(buf + len, tr_sess.asked);
     buf[len] = 0;
     draw_text_box(0, 198, 240, &AF_S, buf, T_MID, 1);
-    draw_text_box(0, 218, 240, &AF_S, "PLAY=AGAIN  REC=ANSWER  HOME=EXIT", T_DIM, 1);
+    draw_text_box(0, 218, 240, &AF_S, tr_str(TR_S_ASKING_FOOTER), T_DIM, 1);
     lcd_sync();
 }
