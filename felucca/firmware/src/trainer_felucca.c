@@ -393,6 +393,57 @@ static void tr_melody_poll(void)
             tr_schedule_play(&tr_sess.current);
     }
 }
+/* ---------------------------------------------------------------- key lights --- */
+/* Copych-inspired visual aid: ui_leds() (ui_input.c) calls trainer_led_mask() instead of its usual
+ * scale/grid/arp picture while ui.trainer is up, which would be meaningless over this overlay.
+ * Never the answer while it's still being asked, only: whatever is currently sounding while
+ * LISTEN plays (the eye follows the same notes the ear does), and once FEEDBACK is up, every key
+ * (any octave) whose pitch class is part of the correct answer. */
+static uint32_t tr_feedback_pc_mask(const trainer_question_t *q)
+{
+    uint32_t mask = 0;
+    uint8_t pcs[4], n, i;
+    switch (q->type) {
+    case TRAINER_EX_INTERVAL:
+        mask = 1u << trainer_interval_pc_from_c(q->answer.interval.semitones,
+                                                 (trainer_interval_dir_t)q->answer.interval.dir);
+        break;
+    case TRAINER_EX_CHORD:
+        trainer_chord_pitch_classes((trainer_chord_quality_t)q->answer.chord.quality,
+                                     q->answer.chord.root_note, pcs, &n);
+        for (i = 0; i < n; i++)
+            mask |= 1u << pcs[i];
+        break;
+    case TRAINER_EX_MELODY:
+        for (i = 0; i < q->answer.melody.note_count; i++)
+            mask |= 1u << trainer_degree_pc_from_c(TRAINER_SCALE_MAJOR,
+                               (uint8_t)(q->answer.melody.degree_idx[i] + 1u));
+        break;
+    default:                                              /* TRAINER_EX_DEGREE */
+        mask = 1u << trainer_degree_pc_from_c((trainer_scale_type_t)q->answer.degree.scale_type,
+                                               q->answer.degree.degree);
+        break;
+    }
+    return mask;
+}
+static uint32_t trainer_led_mask(void)
+{
+    uint32_t mask = 0, i;
+    if (tr_playing) {
+        for (i = 0; i < tr_sched_n; i++)
+            if (tr_sched[i].on_done && !tr_sched[i].off_done &&
+                tr_sched[i].note >= 53 && tr_sched[i].note <= 79)
+                mask |= 1u << (uint32_t)(tr_sched[i].note - 53);
+        return mask;
+    }
+    if (tr_sess.state == TRAINER_SESSION_FEEDBACK) {
+        uint32_t pc_mask = tr_feedback_pc_mask(&tr_sess.current), k;
+        for (k = 0; k < 27u; k++)
+            if ((pc_mask >> ((53u + k) % 12u)) & 1u)
+                mask |= 1u << k;
+    }
+    return mask;
+}
 static void trainer_input(uint32_t pressed, uint32_t notes)
 {
     (void)notes;

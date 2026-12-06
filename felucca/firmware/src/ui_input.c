@@ -415,6 +415,19 @@ static void ui_leds(void)
         led_pos_init();
         ready = 1;
     }
+    if (ui.trainer) {                                   /* the ear-trainer overlay (trainer_felucca.c): its own,
+                                                          * much simpler picture, no scale/grid/arp/etc. */
+        uint32_t lit = trainer_led_mask();
+        for (k = 0; k < 27u; k++)
+            led_put(nl, 14u + k, (int)((lit >> k) & 1u));
+        for (c = 0; c < FM1_NCOL; c++) {
+            fm1_led_dim[c] = 0;
+            fm1_led_breath[c] = 0;
+            fm1_led_mid[c] = 0;
+            fm1_led[c] = nl[c];
+        }
+        return;
+    }
     if (!ui.layer || FAM_BTN[fam] != layer_btn())
         led_put(nl, panel.btn[FAM_BTN[fam]], 1);
     if ((k = arp_led()) != 2u && (!ui.layer || layer_btn() != B_ARP))
