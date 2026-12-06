@@ -16,6 +16,20 @@
 #include "../../../trainer/trainer_session.h"
 #include "../../../trainer/trainer_stats.h"
 
+/* -------------------------------------------------------------- storage --- */
+/* storage.c/storage_hw.c are included later in this translation unit (felucca.c/felucca_web.c are
+ * unity builds), so forward-declare just enough of their static API to save/load the Trainer's own
+ * object (OBJ_TRAINER, storage.c) across power cycles, the same way project.c does for settings.
+ * TRAINER_OBJ_ID must match storage.c's OBJ_TRAINER value (10, right after OBJ_AUTOSAVE). flash_ok
+ * is storage_hw.c's own flag (tentative redeclaration: a plain C static merges into the same
+ * object), set true in project.c's persist_boot() once the flash chip is recognized. */
+#if FELUCCA_FLASH
+#define TRAINER_OBJ_ID 10u
+static uint8_t flash_ok;
+static int st_save(uint32_t obj, const void *src, uint32_t len);
+static int st_load(uint32_t obj, void *dst, uint32_t max);
+#endif
+
 /* ---------------------------------------------------------------- levels --- */
 /* Predefined levels per exercise (spec 3.5's own example for intervals: "L1 = 3a M, 5a G, 8a; L2
  * = aggiunge 4a G, 6a M"). Chord and degree levels follow the same idea: start with the easiest
@@ -170,15 +184,74 @@ static void tr_next_question(void)
     }
     tr_prev_held_mask = 0;
 }
+/* Re-arms the question just answered wrong, instead of generating a new one: the player keeps
+ * hearing and answering the same prompt until they get it right, rather than it quietly rotating
+ * away. tr_sess.current is copied onto itself (trainer_session_set_question() takes a pointer to
+ * the question to ask), which only resets the replay count and re-enters TRAINER_SESSION_ASKING. */
+static void tr_retry_question(void)
+{
+    trainer_session_set_question(&tr_sess, &tr_sess.current, fm1_ms);
+    tr_schedule_play(&tr_sess.current);
+    tr_prev_held_mask = 0;
+}
 static void tr_advance(void)
 {
-    if (trainer_session_advance(&tr_sess))
-        tr_next_question();                 /* DONE is unreachable here: sessions run with total_questions = 0 */
+    if (!trainer_session_advance(&tr_sess))             /* DONE is unreachable here: sessions run with
+                                                          * total_questions = 0 */
+        return;
+    if (tr_sess.last_result == TRAINER_CORRECT)
+        tr_next_question();
+    else
+        tr_retry_question();
 }
+
+#if FELUCCA_FLASH
+/* Flat wrapper around trainer_stats_serialize()/deserialize() (trainer_stats.h) plus the current
+ * exercise/level, written to/read from OBJ_TRAINER as one opaque blob, the same scheme
+ * settings_persist.c uses for Felucca's own settings (a magic tag so an unrecognized or
+ * leftover-shaped block is ignored rather than misread). Loaded once per power-on (tr_enter(),
+ * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
+ * playing, matching spec 3.6's "no storage access on the audio path". */
+static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
+#define TR_PERSIST_MAX (6u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u)
+
+static void tr_load_persisted(void)
+{
+    uint8_t buf[TR_PERSIST_MAX];
+    int n;
+    if (!flash_ok)
+        return;
+    n = st_load(TRAINER_OBJ_ID, buf, sizeof buf);
+    if (n < 6 || memcmp(buf, TR_PERSIST_TAG, 4) != 0)
+        return;
+    if (buf[4] < TRAINER_EX_COUNT && trainer_stats_deserialize(&tr_stats, buf + 6, (size_t)n - 6u)) {
+        tr_cfg.ex = (trainer_exercise_t)buf[4];
+        tr_cfg.level = buf[5] < tr_level_count(tr_cfg.ex) ? buf[5] : 0u;
+    }
+}
+static void tr_save_persisted(void)
+{
+    uint8_t buf[TR_PERSIST_MAX];
+    size_t blob;
+    if (!flash_ok)
+        return;
+    memcpy(buf, TR_PERSIST_TAG, 4);
+    buf[4] = (uint8_t)tr_cfg.ex;
+    buf[5] = (uint8_t)tr_cfg.level;
+    blob = trainer_stats_serialize(&tr_stats, buf + 6, sizeof(buf) - 6u);
+    if (blob)
+        st_save(TRAINER_OBJ_ID, buf, (uint32_t)(6u + blob));
+}
+#endif
+
 static void tr_enter(void)
 {
-    if (!tr_rng.state)                       /* trainer_rng_t's only field; 0 only before the first seed */
+    if (!tr_rng.state) {                     /* trainer_rng_t's only field; 0 only before the first seed */
         trainer_rng_seed(&tr_rng, fm1_ms | 1u);
+#if FELUCCA_FLASH
+        tr_load_persisted();                 /* once per power-on: restore stats + exercise/level */
+#endif
+    }
     set_engine_of(&trk[TRAINER_TRACK], ENGI_FM6);     /* spec 3.6: a plain, listenable tone regardless of
                                                         * whatever this track last had (preset 5: a held
                                                         * sine, hostsim.c's own "ANALOG SINE KEY" comment) */
@@ -190,6 +263,9 @@ static void tr_enter(void)
 static void tr_exit(void)
 {
     trainer_bridge_all_off();
+#if FELUCCA_FLASH
+    tr_save_persisted();
+#endif
     ui.trainer = 0;
     ui.force = 1;
 }

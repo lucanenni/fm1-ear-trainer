@@ -29,7 +29,11 @@ static void audio_silence(void)                 /* IRQs off: the DMA would loop 
  * of felucca-bsp's FL_XDATA1 (a firmware's own data), which Felucca uses for nothing else */
 #define ST_VBANK_LO 0x000E7000u
 #define ST_VBANK_HI 0x000E8000u
-#define ST_OK(off, n) (FL_STORE_OK(off, n) || FL_IN(off, n, ST_VBANK_LO, ST_VBANK_HI))
+/* the ear trainer's own object (storage.c OBJ_TRAINER): the pair right above the voice bank, still inside FL_XDATA1 */
+#define ST_TRAINER_LO 0x000E8000u
+#define ST_TRAINER_HI 0x000EA000u
+#define ST_OK(off, n) (FL_STORE_OK(off, n) || FL_IN(off, n, ST_VBANK_LO, ST_VBANK_HI) || \
+                       FL_IN(off, n, ST_TRAINER_LO, ST_TRAINER_HI))
 static int st_erase(uint32_t off)
 {
     uint32_t took, f;
