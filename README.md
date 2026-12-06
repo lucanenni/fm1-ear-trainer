@@ -24,7 +24,12 @@ wired in, runs entirely client-side via WebAssembly:
 Click "Switch on", hold **ENV** for about a second to enter the Trainer (hold it again to exit,
 from anywhere). Controls once inside: **PLAY** replays the question, **REC** plays/reveals the
 correct answer, **OCT-/OCT+** change the level, the **SELECT** encoder switches exercise
-(interval / chord / degree). Answer by playing the note(s) on the keybed.
+(interval / chord / degree / melody), the **ALGORITHM** encoder sets the session length (10/20/50/
+infinite, flashed on screen as it's turned). Answer by playing the note(s) on the keybed. Once a
+fixed-length session ends, its summary (score, average response time, most-missed item) stays on
+screen until **PLAY** starts a new one. The screen also shows a per-exercise Elo-like skill
+rating, and the keybed lights up to follow the question as it plays and, once you've answered, to
+show the correct key(s).
 
 This demo build (`felucca/build/emu/`) is compiled from the `main` branch; the live page may lag
 behind the latest commit until it's rebuilt and redeployed to the `gh-pages` branch.
@@ -41,7 +46,11 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   built, and nothing has been flashed to or tested on a real FM-1. The real-hardware build
   (`felucca/build.sh`) needs a few more wiring changes first (see the note in the Phase 2 commit
   message) and, obviously, a device to test on.
-- **Phase 4 — polish**: not started (advanced stats, Italian strings, more exercise types).
+- **Phase 4 — polish**: in progress. Done so far: a per-exercise Elo-like rating, flash
+  persistence with retry-on-wrong, a multi-note melody exercise, keybed LED feedback, and
+  fixed-length sessions (10/20/50/infinite) with an end-of-session summary. Still open: advanced
+  chord/degree levels (sevenths, chromaticism), adjustable timbre/tempo/feedback volume, Italian
+  strings.
 
 ## Building it yourself
 

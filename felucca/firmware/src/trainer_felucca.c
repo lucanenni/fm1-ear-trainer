@@ -140,8 +140,31 @@ typedef struct { int8_t note; uint32_t on_ms, off_ms; uint8_t on_done, off_done;
 static trainer_rng_t tr_rng;
 static trainer_stats_t tr_stats;
 static trainer_session_t tr_sess;
-static struct { trainer_exercise_t ex; uint32_t level; } tr_cfg = {TRAINER_EX_INTERVAL, 0};
+static struct { trainer_exercise_t ex; uint32_t level; uint32_t total_questions; } tr_cfg =
+    {TRAINER_EX_INTERVAL, 0, 0};
+
+/* Session length (spec 3.5: "sessione di N domande (10/20/50/infinita)"), cycled with the
+ * ALGORITHM encoder (free while the Trainer overlay is up: ui_input.c's ui.trainer check returns
+ * before the normal UI ever reads it). 0 = infinite, same as before this existed. */
+static const uint32_t TR_SESSION_LENGTHS[] = {0, 10, 20, 50};
+static uint32_t tr_session_length_index(void)
+{
+    uint32_t i;
+    for (i = 0; i < NELEM(TR_SESSION_LENGTHS); i++)
+        if (TR_SESSION_LENGTHS[i] == tr_cfg.total_questions)
+            return i;
+    return 0;
+}
+static void tr_session_length_step(int32_t dir)
+{
+    int32_t idx = (int32_t)tr_session_length_index() + (dir > 0 ? 1 : -1);
+    if (idx < 0) idx = 0;
+    if (idx >= (int32_t)NELEM(TR_SESSION_LENGTHS)) idx = (int32_t)NELEM(TR_SESSION_LENGTHS) - 1;
+    tr_cfg.total_questions = TR_SESSION_LENGTHS[(uint32_t)idx];   /* the next session's length: the
+                                                                    * current one plays out as started */
+}
 static uint32_t tr_feedback_t0;
+static uint32_t tr_len_shown_t0;   /* 0 = not showing; the ALGO knob has no other feedback (draw_trainer) */
 static uint32_t tr_prev_held_mask;
 static tr_sched_ev_t tr_sched[TRAINER_MAX_EVENTS];
 static uint8_t tr_sched_n;
@@ -232,8 +255,8 @@ static void tr_retry_question(void)
 }
 static void tr_advance(void)
 {
-    if (!trainer_session_advance(&tr_sess))             /* DONE is unreachable here: sessions run with
-                                                          * total_questions = 0 */
+    if (!trainer_session_advance(&tr_sess))             /* total_questions reached: TRAINER_SESSION_DONE,
+                                                          * the summary screen until PLAY starts a new one */
         return;
     if (tr_sess.last_result == TRAINER_CORRECT)
         tr_next_question();
@@ -249,7 +272,7 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_MAX (6u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
+#define TR_PERSIST_MAX (7u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
 {
@@ -258,11 +281,12 @@ static void tr_load_persisted(void)
     if (!flash_ok)
         return;
     n = st_load(TRAINER_OBJ_ID, buf, sizeof buf);
-    if (n < 6 || memcmp(buf, TR_PERSIST_TAG, 4) != 0)
+    if (n < 7 || memcmp(buf, TR_PERSIST_TAG, 4) != 0)
         return;
-    if (buf[4] < TRAINER_EX_COUNT && trainer_stats_deserialize(&tr_stats, buf + 6, (size_t)n - 6u)) {
+    if (buf[4] < TRAINER_EX_COUNT && trainer_stats_deserialize(&tr_stats, buf + 7, (size_t)n - 7u)) {
         tr_cfg.ex = (trainer_exercise_t)buf[4];
         tr_cfg.level = buf[5] < tr_level_count(tr_cfg.ex) ? buf[5] : 0u;
+        tr_cfg.total_questions = buf[6] < NELEM(TR_SESSION_LENGTHS) ? TR_SESSION_LENGTHS[buf[6]] : 0u;
     }
 }
 static void tr_save_persisted(void)
@@ -274,12 +298,21 @@ static void tr_save_persisted(void)
     memcpy(buf, TR_PERSIST_TAG, 4);
     buf[4] = (uint8_t)tr_cfg.ex;
     buf[5] = (uint8_t)tr_cfg.level;
-    blob = trainer_stats_serialize(&tr_stats, buf + 6, sizeof(buf) - 6u);
+    buf[6] = (uint8_t)tr_session_length_index();
+    blob = trainer_stats_serialize(&tr_stats, buf + 7, sizeof(buf) - 7u);
     if (blob)
-        st_save(TRAINER_OBJ_ID, buf, (uint32_t)(6u + blob));
+        st_save(TRAINER_OBJ_ID, buf, (uint32_t)(7u + blob));
 }
 #endif
 
+/* A fresh session at the current exercise/level, length from tr_cfg.total_questions (spec 3.5:
+ * "sessione di N domande (10/20/50/infinita)"): tr_enter(), the DONE summary's PLAY, and changing
+ * exercise or level once the previous session is DONE (nothing to add a question to otherwise). */
+static void tr_restart_session(void)
+{
+    trainer_session_start(&tr_sess, tr_cfg.ex, tr_cfg.total_questions);
+    tr_next_question();
+}
 static void tr_enter(void)
 {
     if (!tr_rng.state) {                     /* trainer_rng_t's only field; 0 only before the first seed */
@@ -297,8 +330,7 @@ static void tr_enter(void)
                                                         * sine, hostsim.c's own "ANALOG SINE KEY" comment) */
     apply_preset_to(&trk[TRAINER_TRACK], 5u);
     trk[TRAINER_TRACK].p[P_VOICE] = V_POLY;           /* chords (block voicing) need more than one voice */
-    trainer_session_start(&tr_sess, tr_cfg.ex, 0u);   /* 0: infinite (spec 3.5's N-question sessions: Fase 4) */
-    tr_next_question();
+    tr_restart_session();
 }
 static void tr_exit(void)
 {
@@ -316,7 +348,10 @@ static void tr_level_step(int32_t dir)
     if (lv < 0) lv = 0;
     if (lv >= (int32_t)cnt) lv = (int32_t)cnt - 1;
     tr_cfg.level = (uint32_t)lv;
-    tr_next_question();
+    if (tr_sess.state == TRAINER_SESSION_DONE)
+        tr_restart_session();
+    else
+        tr_next_question();
 }
 static void tr_switch_exercise(int32_t dir)
 {
@@ -325,9 +360,8 @@ static void tr_switch_exercise(int32_t dir)
     if (ex >= TRAINER_EX_COUNT) ex = 0;
     tr_cfg.ex = (trainer_exercise_t)ex;
     tr_cfg.level = 0;
-    trainer_session_start(&tr_sess, tr_cfg.ex, 0u);     /* a new exercise starts a new session (spec 3.5's summary
-                                                          * is per exercise run, not mixed across exercises) */
-    tr_next_question();
+    tr_restart_session();                               /* a new exercise starts a new session (spec 3.5's
+                                                          * summary is per exercise run, not mixed across them) */
 }
 /* Suonando (spec 3.3): the answer is whatever is held on the keybed when every key is let go
  * again — one note for an interval or a degree, a cluster for a chord — read straight from
@@ -446,19 +480,29 @@ static uint32_t trainer_led_mask(void)
 }
 static void trainer_input(uint32_t pressed, uint32_t notes)
 {
+    int done = tr_sess.state == TRAINER_SESSION_DONE;
     (void)notes;
-    tr_sched_poll();
-    if (tr_cfg.ex == TRAINER_EX_MELODY)
-        tr_melody_poll();
-    else
-        tr_answer_poll();
     if ((pressed >> panel.btn[B_HOME]) & 1u) { tr_exit(); return; }
-    if ((pressed >> panel.btn[B_PLAY]) & 1u) {          /* spec 3.4 step 2: replay, counted */
-        if (tr_sess.state == TRAINER_SESSION_ASKING)
-            trainer_session_replay(&tr_sess);
-        tr_schedule_play(&tr_sess.current);
+    { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
+                                                          * it: flash the value briefly, draw_trainer) */
+      if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
+    if (!done) {
+        tr_sched_poll();
+        if (tr_cfg.ex == TRAINER_EX_MELODY)
+            tr_melody_poll();
+        else
+            tr_answer_poll();
     }
-    if ((pressed >> panel.btn[B_REC]) & 1u)             /* spec 3.4 step 4: hear/compare the correct answer */
+    if ((pressed >> panel.btn[B_PLAY]) & 1u) {
+        if (done) {
+            tr_restart_session();
+        } else {                                        /* spec 3.4 step 2: replay, counted */
+            if (tr_sess.state == TRAINER_SESSION_ASKING)
+                trainer_session_replay(&tr_sess);
+            tr_schedule_play(&tr_sess.current);
+        }
+    }
+    if (!done && (pressed >> panel.btn[B_REC]) & 1u)    /* spec 3.4 step 4: hear/compare the correct answer */
         tr_schedule_play(&tr_sess.current);
     if ((pressed >> panel.btn[B_OCTDN]) & 1u) tr_level_step(-1);
     if ((pressed >> panel.btn[B_OCTUP]) & 1u) tr_level_step(1);
@@ -507,6 +551,24 @@ static const char *tr_answer_name(const trainer_question_t *q, char *buf)
     }
     }
 }
+/* The same, keyed off a bare item_id (trainer_stats.h) rather than a live question: the DONE
+ * summary's "most missed" item (trainer_session_summary_t.worst_item_id) only has that. Each
+ * exercise's item_id layout is documented in its own header (TRAINER_*_ITEM_ID); melody's is too
+ * coarse (note_count only, trainer_melody.h) to name more than the exercise itself. */
+static const char *tr_item_name(uint32_t id, char *buf)
+{
+    uint32_t top = id & 0xF000u;
+    if (top == 0x1000u)
+        return trainer_interval_name((id >> 4) & 0xFFu);
+    if (top == 0x2000u)
+        return trainer_chord_quality_name((trainer_chord_quality_t)((id >> 4) & 0xFFu));
+    if (top == 0x4000u)
+        return "MELODY";
+    buf[0] = 'D'; buf[1] = 'E'; buf[2] = 'G'; buf[3] = ' ';
+    buf[4] = (char)('1' + (id & 0xFu));
+    buf[5] = 0;
+    return buf;
+}
 static void draw_trainer(void)
 {
     char buf[32];
@@ -518,6 +580,35 @@ static void draw_trainer(void)
     len = 9u + tr_fmt_u32(buf + 9, tr_stats.rating[tr_cfg.ex]);
     buf[len] = 0;
     draw_text_box(0, 30, 240, &AF_S, buf, T_MID, 1);
+    if (tr_sess.state == TRAINER_SESSION_DONE) {        /* spec 3.5: "riepilogo finale" once total_questions
+                                                          * is reached (tr_cfg.total_questions, EN_ALGO) */
+        trainer_session_summary_t sum;
+        trainer_session_summary(&tr_sess, &sum);
+        draw_text_box(0, 70, 240, &AF_L, "SESSION DONE", T_THEME, 1);
+        len = tr_fmt_u32(buf, sum.correct);
+        buf[len++] = '/';
+        len += tr_fmt_u32(buf + len, sum.asked);
+        buf[len++] = ' '; buf[len++] = ' ';
+        len += tr_fmt_u32(buf + len, sum.pct_correct_permille / 10u);
+        buf[len++] = '%'; buf[len] = 0;
+        draw_text_box(0, 118, 240, &AF_M, buf, T_TEXT, 1);
+        buf[0] = 'A'; buf[1] = 'V'; buf[2] = 'G'; buf[3] = ' ';
+        len = 4u + tr_fmt_u32(buf + 4, sum.avg_response_ms);
+        buf[len++] = 'M'; buf[len++] = 'S'; buf[len] = 0;
+        draw_text_box(0, 148, 240, &AF_S, buf, T_MID, 1);
+        if (sum.has_worst_item) {
+            char nb[8];
+            const char *name = tr_item_name(sum.worst_item_id, nb);
+            uint32_t k = 0;
+            buf[0] = 'M'; buf[1] = 'I'; buf[2] = 'S'; buf[3] = 'S'; buf[4] = ' ';
+            while (name[k] && k < 20u) { buf[5u + k] = name[k]; k++; }
+            buf[5u + k] = 0;
+            draw_text_box(0, 172, 240, &AF_S, buf, T_WARN, 1);
+        }
+        draw_text_box(0, 218, 240, &AF_S, "PLAY=NEW SESSION  HOME=EXIT", T_DIM, 1);
+        lcd_sync();
+        return;
+    }
     if (tr_sess.state == TRAINER_SESSION_FEEDBACK) {
         int ok = tr_sess.last_result == TRAINER_CORRECT;
         draw_text_box(0, 84, 240, &AF_L, ok ? "CORRECT" : "WRONG", ok ? T_OK : T_WARN, 1);
@@ -525,7 +616,20 @@ static void draw_trainer(void)
     } else {
         draw_text_box(0, 100, 240, &AF_M, tr_playing ? "LISTEN..." : "YOUR ANSWER", T_TEXT, 1);
         if (!tr_playing) {
-            draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.ex], T_MID, 1);
+            if (tr_len_shown_t0 && fm1_ms - tr_len_shown_t0 < 1500u) {   /* ALGO just turned: show its new
+                                                                          * value instead of the usual hint */
+                uint32_t n = TR_SESSION_LENGTHS[tr_session_length_index()];
+                buf[0] = 'L'; buf[1] = 'E'; buf[2] = 'N'; buf[3] = ':'; buf[4] = ' ';
+                if (n) {
+                    len = 5u + tr_fmt_u32(buf + 5, n);
+                } else {
+                    buf[5] = 'I'; buf[6] = 'N'; buf[7] = 'F'; len = 8u;
+                }
+                buf[len] = 0;
+                draw_text_box(0, 130, 240, &AF_S, buf, T_THEME, 1);
+            } else {
+                draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.ex], T_MID, 1);
+            }
             if (tr_cfg.ex == TRAINER_EX_MELODY) {           /* live per-note progress: . pending, O right, X wrong */
                 uint32_t i, n = tr_sess.current.answer.melody.note_count, lc = 0;
                 for (i = 0; i < n; i++) {
