@@ -12,6 +12,7 @@
 #include "../../../trainer/trainer_interval.h"
 #include "../../../trainer/trainer_chord.h"
 #include "../../../trainer/trainer_degree.h"
+#include "../../../trainer/trainer_melody.h"
 #include "../../../trainer/trainer_question.h"
 #include "../../../trainer/trainer_session.h"
 #include "../../../trainer/trainer_stats.h"
@@ -56,11 +57,17 @@ static const struct { const uint8_t *scale; uint8_t n; } TR_DG_LEVEL[] = {
     {TR_DG_L1, (uint8_t)NELEM(TR_DG_L1)}, {TR_DG_L2, (uint8_t)NELEM(TR_DG_L2)},
 };
 
+/* Multi-note melodic dictation (trainer_melody.h): level just grows the sequence length, since
+ * there's nothing else to pick among at a given length (unlike the other exercises' levels,
+ * which unlock more item_ids for trainer_stats_pick_weighted to choose from). */
+static const uint8_t TR_ML_LEVEL[] = {2, 3, 4};
+
 static uint32_t tr_level_count(trainer_exercise_t ex)
 {
     switch (ex) {
     case TRAINER_EX_INTERVAL: return (uint32_t)NELEM(TR_IV_LEVEL);
     case TRAINER_EX_CHORD:    return (uint32_t)NELEM(TR_CH_LEVEL);
+    case TRAINER_EX_MELODY:   return (uint32_t)NELEM(TR_ML_LEVEL);
     default:                  return (uint32_t)NELEM(TR_DG_LEVEL);
     }
 }
@@ -113,6 +120,14 @@ static bool tr_generate_degree(uint32_t level, trainer_rng_t *rng, const trainer
     cfg.root_min = 48; cfg.root_max = 60;
     return trainer_degree_generate(&cfg, rng, out);
 }
+static bool tr_generate_melody(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
+{
+    trainer_melody_config_t cfg;
+    (void)st;    /* nothing to weight-pick among: TR_ML_LEVEL fixes note_count directly */
+    cfg.note_count = TR_ML_LEVEL[level];
+    cfg.root_min = 48; cfg.root_max = 60;
+    return trainer_melody_generate(&cfg, rng, out);
+}
 
 /* ------------------------------------------------------------------ state --- */
 typedef struct { int8_t note; uint32_t on_ms, off_ms; uint8_t on_done, off_done; } tr_sched_ev_t;
@@ -133,11 +148,22 @@ static uint8_t tr_sched_n;
 static uint32_t tr_sched_t0;
 static uint8_t tr_playing;
 
+/* Melody (TRAINER_EX_MELODY) answer capture: unlike the other exercises' "whatever is held when
+ * every key is let go" (tr_answer_poll below), a melody is played one note at a time, so each
+ * key-down is graded against the matching degree as soon as it happens (tr_mel_mark: 0 pending,
+ * 1 correct, 2 wrong) and shown live (draw_trainer); the question is only graded as a whole
+ * (trainer_session_answer_played) once every note is in, or the first wrong one ends it early. */
+static int8_t tr_mel_ans[TRAINER_MELODY_MAX_NOTES];
+static uint8_t tr_mel_mark[TRAINER_MELODY_MAX_NOTES];
+static uint8_t tr_mel_n;
+static uint32_t tr_mel_prev_held;
+
 static bool tr_generate(trainer_question_t *out)
 {
     switch (tr_cfg.ex) {
     case TRAINER_EX_INTERVAL: return tr_generate_interval(tr_cfg.level, &tr_rng, &tr_stats, out);
     case TRAINER_EX_CHORD:    return tr_generate_chord(tr_cfg.level, &tr_rng, &tr_stats, out);
+    case TRAINER_EX_MELODY:   return tr_generate_melody(tr_cfg.level, &tr_rng, &tr_stats, out);
     default:                  return tr_generate_degree(tr_cfg.level, &tr_rng, &tr_stats, out);
     }
 }
@@ -175,6 +201,14 @@ static void tr_sched_poll(void)
     if (all_done)
         tr_playing = 0;
 }
+static void tr_melody_reset(void)
+{
+    uint8_t i;
+    tr_mel_n = 0;
+    tr_mel_prev_held = 0;
+    for (i = 0; i < TRAINER_MELODY_MAX_NOTES; i++)
+        tr_mel_mark[i] = 0;
+}
 static void tr_next_question(void)
 {
     trainer_question_t q;
@@ -183,6 +217,7 @@ static void tr_next_question(void)
         tr_schedule_play(&tr_sess.current);
     }
     tr_prev_held_mask = 0;
+    tr_melody_reset();
 }
 /* Re-arms the question just answered wrong, instead of generating a new one: the player keeps
  * hearing and answering the same prompt until they get it right, rather than it quietly rotating
@@ -193,6 +228,7 @@ static void tr_retry_question(void)
     trainer_session_set_question(&tr_sess, &tr_sess.current, fm1_ms);
     tr_schedule_play(&tr_sess.current);
     tr_prev_held_mask = 0;
+    tr_melody_reset();
 }
 static void tr_advance(void)
 {
@@ -316,11 +352,55 @@ static void tr_answer_poll(void)
     if (r != TRAINER_CORRECT)
         tr_schedule_play(&tr_sess.current);             /* spec 3.4 step 4: wrong -> hear the correct answer */
 }
+/* Suonando, melody variant: one key-down at a time (not "whatever is held at release", since the
+ * notes are played one after another, not together). Each new note is graded immediately against
+ * the matching degree, transposed to C like trainer_degree.h (no octave of its own, so any octave
+ * is always accepted) and marked for draw_trainer() to highlight; a second key pressed before the
+ * first is released is treated as a chord by mistake and ignored (fm1_in.notes may show more than
+ * one new bit, but only a single new key is a valid melody note). The question is graded as a
+ * whole, the same way as every other exercise, once the sequence is complete or the first wrong
+ * note ends it early. */
+static void tr_melody_poll(void)
+{
+    uint32_t held = fm1_in.notes, newbits;
+    uint8_t k, new_count = 0, new_bit = 0;
+    trainer_eval_t r;
+    if (tr_sess.state != TRAINER_SESSION_ASKING || tr_playing) { tr_mel_prev_held = held; return; }
+    newbits = held & ~tr_mel_prev_held;
+    tr_mel_prev_held = held;
+    if (!newbits || tr_mel_n >= tr_sess.current.answer.melody.note_count)
+        return;
+    for (k = 0; k < 27u; k++)
+        if ((newbits >> k) & 1u) { new_count++; new_bit = k; }
+    if (new_count != 1u)
+        return;
+    {
+        int8_t note = (int8_t)(53u + new_bit);
+        uint8_t want_pc = trainer_degree_pc_from_c(TRAINER_SCALE_MAJOR,
+            (uint8_t)(tr_sess.current.answer.melody.degree_idx[tr_mel_n] + 1u));
+        int v = note % 12; uint8_t got_pc = (uint8_t)(v < 0 ? v + 12 : v);
+        uint8_t ok = got_pc == want_pc;
+        tr_mel_ans[tr_mel_n] = note;
+        tr_mel_mark[tr_mel_n] = ok ? 1u : 2u;
+        tr_mel_n++;
+        if (ok && tr_mel_n < tr_sess.current.answer.melody.note_count)
+            return;                                      /* correct so far, more notes to go */
+        r = trainer_session_answer_played(&tr_sess, tr_mel_ans, tr_mel_n, true, fm1_ms);
+        trainer_stats_record(&tr_stats, tr_sess.current.item_id, r == TRAINER_CORRECT);
+        trainer_stats_rating_update(&tr_stats, tr_cfg.ex, tr_cfg.level, r == TRAINER_CORRECT);
+        tr_feedback_t0 = fm1_ms;
+        if (r != TRAINER_CORRECT)
+            tr_schedule_play(&tr_sess.current);
+    }
+}
 static void trainer_input(uint32_t pressed, uint32_t notes)
 {
     (void)notes;
     tr_sched_poll();
-    tr_answer_poll();
+    if (tr_cfg.ex == TRAINER_EX_MELODY)
+        tr_melody_poll();
+    else
+        tr_answer_poll();
     if ((pressed >> panel.btn[B_HOME]) & 1u) { tr_exit(); return; }
     if ((pressed >> panel.btn[B_PLAY]) & 1u) {          /* spec 3.4 step 2: replay, counted */
         if (tr_sess.state == TRAINER_SESSION_ASKING)
@@ -337,11 +417,12 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
 }
 
 /* ------------------------------------------------------------------ draw --- */
-static const char *const TR_EX_NAME[TRAINER_EX_COUNT] = {"INTERVAL", "CHORD", "DEGREE"};
+static const char *const TR_EX_NAME[TRAINER_EX_COUNT] = {"INTERVAL", "CHORD", "DEGREE", "MELODY"};
 static const char *const TR_EX_HINT[TRAINER_EX_COUNT] = {
     "PLAY THE INTERVAL FROM C",
     "PLAY ALL CHORD NOTES TOGETHER",
     "PLAY THE DEGREE FROM C",
+    "PLAY EACH NOTE IN ORDER",
 };
 
 static uint32_t tr_fmt_u32(char *b, uint32_t v)
@@ -358,6 +439,15 @@ static const char *tr_answer_name(const trainer_question_t *q, char *buf)
     switch (q->type) {
     case TRAINER_EX_INTERVAL: return trainer_interval_name(q->answer.interval.semitones);
     case TRAINER_EX_CHORD: return trainer_chord_quality_name((trainer_chord_quality_t)q->answer.chord.quality);
+    case TRAINER_EX_MELODY: {
+        uint32_t i, len = 0;
+        for (i = 0; i < q->answer.melody.note_count; i++) {
+            if (i) buf[len++] = '-';
+            buf[len++] = (char)('1' + q->answer.melody.degree_idx[i]);
+        }
+        buf[len] = 0;
+        return buf;
+    }
     default: {
         const char *d = DEG[q->answer.degree.degree - 1u];
         buf[0] = 'D'; buf[1] = 'E'; buf[2] = 'G'; buf[3] = 'R'; buf[4] = 'E'; buf[5] = 'E'; buf[6] = ' ';
@@ -383,8 +473,18 @@ static void draw_trainer(void)
         draw_text_box(0, 126, 240, &AF_M, tr_answer_name(&tr_sess.current, buf), T_THEME, 1);
     } else {
         draw_text_box(0, 100, 240, &AF_M, tr_playing ? "LISTEN..." : "YOUR ANSWER", T_TEXT, 1);
-        if (!tr_playing)
+        if (!tr_playing) {
             draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.ex], T_MID, 1);
+            if (tr_cfg.ex == TRAINER_EX_MELODY) {           /* live per-note progress: . pending, O right, X wrong */
+                uint32_t i, n = tr_sess.current.answer.melody.note_count, lc = 0;
+                for (i = 0; i < n; i++) {
+                    if (i) buf[lc++] = ' ';
+                    buf[lc++] = i < tr_mel_n ? (tr_mel_mark[i] == 1u ? 'O' : 'X') : '.';
+                }
+                buf[lc] = 0;
+                draw_text_box(0, 155, 240, &AF_M, buf, T_TEXT, 1);
+            }
+        }
     }
     len = tr_fmt_u32(buf, tr_sess.correct);
     buf[len++] = '/';

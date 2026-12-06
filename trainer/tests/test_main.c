@@ -6,6 +6,7 @@
 #include "../trainer_interval.h"
 #include "../trainer_chord.h"
 #include "../trainer_degree.h"
+#include "../trainer_melody.h"
 #include "../trainer_question.h"
 #include "../trainer_session.h"
 #include "../trainer_stats.h"
@@ -224,6 +225,45 @@ static void test_degree_generate_and_evaluate(void)
     CHECK(q.item_id == TRAINER_DEGREE_ITEM_ID(TRAINER_SCALE_NATURAL_MINOR, 5));
 }
 
+static void test_melody_generate_and_evaluate(void)
+{
+    trainer_melody_config_t cfg;
+    trainer_rng_t rng;
+    trainer_question_t q;
+    int8_t played[TRAINER_MELODY_MAX_NOTES];
+    uint32_t i;
+
+    cfg.note_count = 3;
+    cfg.root_min = cfg.root_max = 60;
+    trainer_rng_seed(&rng, 7);
+
+    CHECK(trainer_melody_generate(&cfg, &rng, &q));
+    CHECK(q.event_count == 4);                 /* tonic cue + 3 notes */
+    CHECK(q.answer.melody.note_count == 3);
+    CHECK(q.answer.melody.root_note == 60);
+    CHECK(q.item_id == TRAINER_MELODY_ITEM_ID(3));
+    CHECK(q.events[0].note == 60 && q.events[0].start_step == 0);
+    for (i = 0; i < 3u; i++) {
+        CHECK(q.answer.melody.degree_idx[i] <= 6u);
+        CHECK(q.events[1u + i].start_step == 2u + i * 2u);
+        played[i] = q.events[1u + i].note;      /* exactly what was played: must be accepted */
+    }
+
+    CHECK(trainer_evaluate_played(&q, played, 3, false) == TRAINER_CORRECT);
+    /* an octave up for the first note: still a match (a degree has no octave of its own) */
+    played[0] = (int8_t)(played[0] + 12);
+    CHECK(trainer_evaluate_played(&q, played, 3, false) == TRAINER_CORRECT);
+    played[0] = (int8_t)(played[0] - 12);
+
+    /* wrong note at any position fails the whole sequence */
+    played[1] = (int8_t)(played[1] + 1);
+    CHECK(trainer_evaluate_played(&q, played, 3, false) == TRAINER_WRONG);
+    played[1] = (int8_t)(played[1] - 1);
+
+    /* too few or too many notes fails, even if the ones present are right */
+    CHECK(trainer_evaluate_played(&q, played, 2, false) == TRAINER_WRONG);
+}
+
 static void test_session_fixed(void)
 {
     trainer_session_t s;
@@ -401,6 +441,7 @@ int main(void)
     test_interval_evaluate();
     test_chord_generate_and_evaluate();
     test_degree_generate_and_evaluate();
+    test_melody_generate_and_evaluate();
     test_session_fixed();
     test_session_infinite();
     test_stats_weight_and_pick();

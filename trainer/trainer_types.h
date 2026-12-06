@@ -12,6 +12,7 @@ typedef enum {
     TRAINER_EX_INTERVAL = 0,
     TRAINER_EX_CHORD,
     TRAINER_EX_DEGREE,
+    TRAINER_EX_MELODY,
     TRAINER_EX_COUNT
 } trainer_exercise_t;
 
@@ -62,6 +63,11 @@ typedef struct {
             int8_t root_note;    /* the tonic */
             int8_t target_note;  /* the note the user must name the degree of */
         } degree;
+        struct {
+            uint8_t note_count;     /* 1..TRAINER_MELODY_MAX_NOTES (trainer_melody.h) */
+            uint8_t degree_idx[4];  /* 0..6 (major scale degree - 1), in playing order */
+            int8_t root_note;       /* the tonic cue heard before the sequence */
+        } melody;
     } answer;
 } trainer_question_t;
 

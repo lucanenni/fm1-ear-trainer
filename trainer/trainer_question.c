@@ -65,6 +65,20 @@ static trainer_eval_t eval_degree(const trainer_question_t *q, const int8_t *not
     return pitch_class(notes[0]) == want_pc ? TRAINER_CORRECT : TRAINER_WRONG;
 }
 
+static trainer_eval_t eval_melody(const trainer_question_t *q, const int8_t *notes, uint8_t n)
+{
+    uint8_t i;
+    if (n != q->answer.melody.note_count)
+        return TRAINER_WRONG;
+    for (i = 0; i < n; i++) {
+        uint8_t want_pc = trainer_degree_pc_from_c(TRAINER_SCALE_MAJOR,
+                               (uint8_t)(q->answer.melody.degree_idx[i] + 1u));
+        if (pitch_class(notes[i]) != want_pc)
+            return TRAINER_WRONG;
+    }
+    return TRAINER_CORRECT;
+}
+
 trainer_eval_t trainer_evaluate_played(const trainer_question_t *q, const int8_t *notes,
                                         uint8_t n, bool accept_any_octave)
 {
@@ -75,6 +89,8 @@ trainer_eval_t trainer_evaluate_played(const trainer_question_t *q, const int8_t
         return eval_chord(q, notes, n);
     case TRAINER_EX_DEGREE:
         return eval_degree(q, notes, n);
+    case TRAINER_EX_MELODY:
+        return eval_melody(q, notes, n);
     default:
         return TRAINER_WRONG;
     }

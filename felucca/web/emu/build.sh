@@ -24,7 +24,7 @@ emcc ${EMU_OPT:--O2} -ffp-contract=off -std=gnu99 -w ${EMU_CFLAGS:-} \
     --no-entry -sSTANDALONE_WASM -sSTACK_SIZE=1048576 -sINITIAL_MEMORY=33554432 -sFILESYSTEM=0 \
     -o build/emu/felucca.wasm web/emu/felucca_web.c \
     "$TRAINER/trainer_rng.c" "$TRAINER/trainer_interval.c" "$TRAINER/trainer_chord.c" \
-    "$TRAINER/trainer_degree.c" "$TRAINER/trainer_question.c" "$TRAINER/trainer_session.c" \
+    "$TRAINER/trainer_degree.c" "$TRAINER/trainer_melody.c" "$TRAINER/trainer_question.c" "$TRAINER/trainer_session.c" \
     "$TRAINER/trainer_stats.c"
 [ "${EMU_PREVIEW:-1}" = 0 ] && PREVIEW='' || PREVIEW=' (preview)'
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@PREVIEW@/$PREVIEW/g" web/emu/index.html > build/emu/index.html
