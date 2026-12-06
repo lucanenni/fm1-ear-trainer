@@ -137,16 +137,27 @@ static bool tr_generate_melody(uint32_t level, trainer_rng_t *rng, const trainer
 /* ------------------------------------------------------------------ state --- */
 typedef struct { int8_t note; uint32_t on_ms, off_ms; uint8_t on_done, off_done; } tr_sched_ev_t;
 
-#define TR_STEP_MS 320u                /* one abstract step (trainer_event_t) = this long; spec 3.6's tempo,
-                                        * fixed for this phase */
 #define TR_VEL 100u                    /* spec 3.6: fixed velocity for questions, no hints from dynamics */
 #define TR_FEEDBACK_MS 1400u           /* spec 3.4 step 5: "automatically"; a fixed pause while feedback shows */
+
+/* spec 3.6's sound settings: a few FM6 presets "suited for listening", the note/cadence tempo,
+ * and the feedback replay's own volume (separate from the question's, which stays TR_VEL fixed so
+ * its dynamics never hint at the answer). Cycled with EN_PRESET/EN_K1/EN_K2 (trainer_input); each
+ * table's index 2 is this feature's pre-existing default, so a freshly-flashed board sounds and
+ * times exactly as it did before these settings existed. */
+static const struct { uint8_t preset; const char *name; } TR_TIMBRE[] = {
+    {0u, "E.PIANO"}, {6u, "ORGAN"}, {5u, "PIANO"}, {4u, "PAD"},
+};
+static const uint32_t TR_TEMPO_MS[] = {160u, 240u, 320u, 480u};   /* ms per abstract step */
+static const uint32_t TR_FB_VEL[] = {40u, 70u, 100u, 127u};
 
 static trainer_rng_t tr_rng;
 static trainer_stats_t tr_stats;
 static trainer_session_t tr_sess;
-static struct { trainer_exercise_t ex; uint32_t level; uint32_t total_questions; } tr_cfg =
-    {TRAINER_EX_INTERVAL, 0, 0};
+static struct {
+    trainer_exercise_t ex; uint32_t level; uint32_t total_questions;
+    uint32_t timbre, tempo, fb_vel;             /* indices into TR_TIMBRE/TR_TEMPO_MS/TR_FB_VEL */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u};
 
 /* Session length (spec 3.5: "sessione di N domande (10/20/50/infinita)"), cycled with the
  * ALGORITHM encoder (free while the Trainer overlay is up: ui_input.c's ui.trainer check returns
@@ -168,11 +179,43 @@ static void tr_session_length_step(int32_t dir)
     tr_cfg.total_questions = TR_SESSION_LENGTHS[(uint32_t)idx];   /* the next session's length: the
                                                                     * current one plays out as started */
 }
+/* Clamped (not wrapping, like tr_session_length_step) step of an index in [0, count), for the
+ * PRESETS/KNOB 1/KNOB 2 encoders below: timbre, tempo and feedback volume all just pick among a
+ * short fixed list, same shape as the session length does. */
+static uint32_t tr_index_step(uint32_t idx, int32_t dir, uint32_t count)
+{
+    int32_t v = (int32_t)idx + (dir > 0 ? 1 : -1);
+    if (v < 0) v = 0;
+    if (v >= (int32_t)count) v = (int32_t)count - 1;
+    return (uint32_t)v;
+}
+static uint32_t tr_fmt_u32(char *b, uint32_t v)
+{
+    char tmp[10]; uint32_t n = 0, i;
+    if (!v) { b[0] = '0'; return 1; }
+    while (v && n < NELEM(tmp)) { tmp[n++] = (char)('0' + v % 10u); v /= 10u; }
+    for (i = 0; i < n; i++) b[i] = tmp[n - 1u - i];
+    return n;
+}
+static uint32_t tr_copy_str(char *dst, const char *src)
+{
+    uint32_t n = 0;
+    while (src[n]) { dst[n] = src[n]; n++; }
+    return n;
+}
+static void tr_apply_timbre(void)
+{
+    apply_preset_to(&trk[TRAINER_TRACK], TR_TIMBRE[tr_cfg.timbre].preset);
+    trk[TRAINER_TRACK].p[P_VOICE] = V_POLY;           /* chords (block voicing) need more than one voice */
+}
 static uint32_t tr_feedback_t0;
 static uint32_t tr_len_shown_t0;   /* 0 = not showing; the ALGO knob has no other feedback (draw_trainer) */
+static uint32_t tr_set_shown_t0;   /* same idea, for whichever of PRESETS/KNOB 1/KNOB 2 turned last */
+static char tr_set_shown_buf[20];  /* the longest it holds: "FEEDBACK VOL " (13) + up to 3 digits + NUL */
 static uint32_t tr_prev_held_mask;
 static tr_sched_ev_t tr_sched[TRAINER_MAX_EVENTS];
 static uint8_t tr_sched_n;
+static uint8_t tr_sched_vel;       /* TR_VEL for a question, TR_FB_VEL[tr_cfg.fb_vel] for a feedback replay */
 static uint32_t tr_sched_t0;
 static uint8_t tr_playing;
 
@@ -195,15 +238,17 @@ static bool tr_generate(trainer_question_t *out)
     default:                  return tr_generate_degree(tr_cfg.level, &tr_rng, &tr_stats, out);
     }
 }
-static void tr_schedule_play(const trainer_question_t *q)
+static void tr_schedule_play(const trainer_question_t *q, uint32_t vel)
 {
+    uint32_t step_ms = TR_TEMPO_MS[tr_cfg.tempo];
     uint8_t i;
     trainer_bridge_all_off();
     tr_sched_n = q->event_count < TRAINER_MAX_EVENTS ? q->event_count : TRAINER_MAX_EVENTS;
+    tr_sched_vel = (uint8_t)vel;
     for (i = 0; i < tr_sched_n; i++) {
         tr_sched[i].note = q->events[i].note;
-        tr_sched[i].on_ms = (uint32_t)q->events[i].start_step * TR_STEP_MS;
-        tr_sched[i].off_ms = tr_sched[i].on_ms + (uint32_t)q->events[i].dur_steps * TR_STEP_MS - TR_STEP_MS / 4u;
+        tr_sched[i].on_ms = (uint32_t)q->events[i].start_step * step_ms;
+        tr_sched[i].off_ms = tr_sched[i].on_ms + (uint32_t)q->events[i].dur_steps * step_ms - step_ms / 4u;
         tr_sched[i].on_done = tr_sched[i].off_done = 0;
     }
     tr_sched_t0 = fm1_ms;
@@ -217,7 +262,7 @@ static void tr_sched_poll(void)
     t = fm1_ms - tr_sched_t0;
     for (i = 0; i < tr_sched_n; i++) {
         if (!tr_sched[i].on_done && t >= tr_sched[i].on_ms) {
-            trainer_bridge_note_on((uint32_t)tr_sched[i].note, TR_VEL);
+            trainer_bridge_note_on((uint32_t)tr_sched[i].note, tr_sched_vel);
             tr_sched[i].on_done = 1;
         }
         if (tr_sched[i].on_done && !tr_sched[i].off_done && t >= tr_sched[i].off_ms) {
@@ -242,7 +287,7 @@ static void tr_next_question(void)
     trainer_question_t q;
     if (tr_generate(&q)) {
         trainer_session_set_question(&tr_sess, &q, fm1_ms);
-        tr_schedule_play(&tr_sess.current);
+        tr_schedule_play(&tr_sess.current, TR_VEL);
     }
     tr_prev_held_mask = 0;
     tr_melody_reset();
@@ -254,7 +299,7 @@ static void tr_next_question(void)
 static void tr_retry_question(void)
 {
     trainer_session_set_question(&tr_sess, &tr_sess.current, fm1_ms);
-    tr_schedule_play(&tr_sess.current);
+    tr_schedule_play(&tr_sess.current, TR_VEL);
     tr_prev_held_mask = 0;
     tr_melody_reset();
 }
@@ -277,7 +322,8 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_MAX (7u + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
+#define TR_PERSIST_HDR 10u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel */
+#define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
 {
@@ -286,12 +332,16 @@ static void tr_load_persisted(void)
     if (!flash_ok)
         return;
     n = st_load(TRAINER_OBJ_ID, buf, sizeof buf);
-    if (n < 7 || memcmp(buf, TR_PERSIST_TAG, 4) != 0)
+    if (n < (int)TR_PERSIST_HDR || memcmp(buf, TR_PERSIST_TAG, 4) != 0)
         return;
-    if (buf[4] < TRAINER_EX_COUNT && trainer_stats_deserialize(&tr_stats, buf + 7, (size_t)n - 7u)) {
+    if (buf[4] < TRAINER_EX_COUNT &&
+        trainer_stats_deserialize(&tr_stats, buf + TR_PERSIST_HDR, (size_t)n - TR_PERSIST_HDR)) {
         tr_cfg.ex = (trainer_exercise_t)buf[4];
         tr_cfg.level = buf[5] < tr_level_count(tr_cfg.ex) ? buf[5] : 0u;
         tr_cfg.total_questions = buf[6] < NELEM(TR_SESSION_LENGTHS) ? TR_SESSION_LENGTHS[buf[6]] : 0u;
+        tr_cfg.timbre = buf[7] < NELEM(TR_TIMBRE) ? buf[7] : 2u;
+        tr_cfg.tempo = buf[8] < NELEM(TR_TEMPO_MS) ? buf[8] : 2u;
+        tr_cfg.fb_vel = buf[9] < NELEM(TR_FB_VEL) ? buf[9] : 2u;
     }
 }
 static void tr_save_persisted(void)
@@ -304,9 +354,12 @@ static void tr_save_persisted(void)
     buf[4] = (uint8_t)tr_cfg.ex;
     buf[5] = (uint8_t)tr_cfg.level;
     buf[6] = (uint8_t)tr_session_length_index();
-    blob = trainer_stats_serialize(&tr_stats, buf + 7, sizeof(buf) - 7u);
+    buf[7] = (uint8_t)tr_cfg.timbre;
+    buf[8] = (uint8_t)tr_cfg.tempo;
+    buf[9] = (uint8_t)tr_cfg.fb_vel;
+    blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
-        st_save(TRAINER_OBJ_ID, buf, (uint32_t)(7u + blob));
+        st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
 }
 #endif
 
@@ -330,11 +383,9 @@ static void tr_enter(void)
         tr_load_persisted();                 /* once per power-on: restore stats + exercise/level */
 #endif
     }
-    set_engine_of(&trk[TRAINER_TRACK], ENGI_FM6);     /* spec 3.6: a plain, listenable tone regardless of
-                                                        * whatever this track last had (preset 5: a held
-                                                        * sine, hostsim.c's own "ANALOG SINE KEY" comment) */
-    apply_preset_to(&trk[TRAINER_TRACK], 5u);
-    trk[TRAINER_TRACK].p[P_VOICE] = V_POLY;           /* chords (block voicing) need more than one voice */
+    set_engine_of(&trk[TRAINER_TRACK], ENGI_FM6);     /* spec 3.6: a plain, listenable tone (one of TR_TIMBRE's
+                                                        * FM6 presets) regardless of whatever this track last had */
+    tr_apply_timbre();
     tr_restart_session();
 }
 static void tr_exit(void)
@@ -388,8 +439,9 @@ static void tr_answer_poll(void)
     trainer_stats_record(&tr_stats, tr_sess.current.item_id, r == TRAINER_CORRECT);
     trainer_stats_rating_update(&tr_stats, tr_cfg.ex, tr_cfg.level, r == TRAINER_CORRECT);
     tr_feedback_t0 = fm1_ms;
-    if (r != TRAINER_CORRECT)
-        tr_schedule_play(&tr_sess.current);             /* spec 3.4 step 4: wrong -> hear the correct answer */
+    if (r != TRAINER_CORRECT)                            /* spec 3.4 step 4: wrong -> hear the correct answer,
+                                                            * spec 3.6: at the feedback volume, not the question's */
+        tr_schedule_play(&tr_sess.current, TR_FB_VEL[tr_cfg.fb_vel]);
 }
 /* Suonando, melody variant: one key-down at a time (not "whatever is held at release", since the
  * notes are played one after another, not together). Each new note is graded immediately against
@@ -429,7 +481,7 @@ static void tr_melody_poll(void)
         trainer_stats_rating_update(&tr_stats, tr_cfg.ex, tr_cfg.level, r == TRAINER_CORRECT);
         tr_feedback_t0 = fm1_ms;
         if (r != TRAINER_CORRECT)
-            tr_schedule_play(&tr_sess.current);
+            tr_schedule_play(&tr_sess.current, TR_FB_VEL[tr_cfg.fb_vel]);
     }
 }
 /* ---------------------------------------------------------------- key lights --- */
@@ -491,6 +543,35 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
     { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
                                                           * it: flash the value briefly, draw_trainer) */
       if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
+    { int32_t s = panel_enc(EN_PRESET);                 /* spec 3.6: timbre (free, like EN_ALGO above: the
+                                                          * normal UI never reads these three while ui.trainer) */
+      if (s) {
+          uint32_t len;
+          tr_cfg.timbre = tr_index_step(tr_cfg.timbre, s, (uint32_t)NELEM(TR_TIMBRE));
+          tr_apply_timbre();
+          len = tr_copy_str(tr_set_shown_buf, TR_TIMBRE[tr_cfg.timbre].name);
+          tr_set_shown_buf[len] = 0;
+          tr_set_shown_t0 = fm1_ms;
+      } }
+    { int32_t s = panel_enc(EN_K1);                     /* spec 3.6: note duration / tempo */
+      if (s) {
+          uint32_t len;
+          tr_cfg.tempo = tr_index_step(tr_cfg.tempo, s, (uint32_t)NELEM(TR_TEMPO_MS));
+          len = tr_copy_str(tr_set_shown_buf, "TEMPO ");
+          len += tr_fmt_u32(tr_set_shown_buf + len, TR_TEMPO_MS[tr_cfg.tempo]);
+          tr_set_shown_buf[len] = 0;
+          tr_set_shown_t0 = fm1_ms;
+      } }
+    { int32_t s = panel_enc(EN_K2);                     /* spec 3.6: feedback-signal volume, separate from
+                                                          * the question's (TR_VEL, always fixed) */
+      if (s) {
+          uint32_t len;
+          tr_cfg.fb_vel = tr_index_step(tr_cfg.fb_vel, s, (uint32_t)NELEM(TR_FB_VEL));
+          len = tr_copy_str(tr_set_shown_buf, "FEEDBACK VOL ");
+          len += tr_fmt_u32(tr_set_shown_buf + len, TR_FB_VEL[tr_cfg.fb_vel]);
+          tr_set_shown_buf[len] = 0;
+          tr_set_shown_t0 = fm1_ms;
+      } }
     if (!done) {
         tr_sched_poll();
         if (tr_cfg.ex == TRAINER_EX_MELODY)
@@ -504,11 +585,12 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
         } else {                                        /* spec 3.4 step 2: replay, counted */
             if (tr_sess.state == TRAINER_SESSION_ASKING)
                 trainer_session_replay(&tr_sess);
-            tr_schedule_play(&tr_sess.current);
+            tr_schedule_play(&tr_sess.current, TR_VEL);
         }
     }
-    if (!done && (pressed >> panel.btn[B_REC]) & 1u)    /* spec 3.4 step 4: hear/compare the correct answer */
-        tr_schedule_play(&tr_sess.current);
+    if (!done && (pressed >> panel.btn[B_REC]) & 1u)    /* spec 3.4 step 4: hear/compare the correct answer,
+                                                          * spec 3.6: at the feedback volume */
+        tr_schedule_play(&tr_sess.current, TR_FB_VEL[tr_cfg.fb_vel]);
     if ((pressed >> panel.btn[B_OCTDN]) & 1u) tr_level_step(-1);
     if ((pressed >> panel.btn[B_OCTUP]) & 1u) tr_level_step(1);
     { int32_t s = panel_enc(EN_SELECT); if (s) tr_switch_exercise(s); }
@@ -525,20 +607,6 @@ static const char *const TR_EX_HINT[TRAINER_EX_COUNT] = {
     "PLAY EACH NOTE IN ORDER",
 };
 
-static uint32_t tr_fmt_u32(char *b, uint32_t v)
-{
-    char tmp[10]; uint32_t n = 0, i;
-    if (!v) { b[0] = '0'; return 1; }
-    while (v && n < NELEM(tmp)) { tmp[n++] = (char)('0' + v % 10u); v /= 10u; }
-    for (i = 0; i < n; i++) b[i] = tmp[n - 1u - i];
-    return n;
-}
-static uint32_t tr_copy_str(char *dst, const char *src)
-{
-    uint32_t n = 0;
-    while (src[n]) { dst[n] = src[n]; n++; }
-    return n;
-}
 static const char *tr_answer_name(const trainer_question_t *q, char *buf)
 {
     switch (q->type) {
@@ -641,6 +709,9 @@ static void draw_trainer(void)
                 }
                 buf[len] = 0;
                 draw_text_box(0, 130, 240, &AF_S, buf, T_THEME, 1);
+            } else if (tr_set_shown_t0 && fm1_ms - tr_set_shown_t0 < 1500u) {   /* PRESETS/KNOB 1/KNOB 2 just
+                                                                                  * turned: same idea */
+                draw_text_box(0, 130, 240, &AF_S, tr_set_shown_buf, T_THEME, 1);
             } else {
                 draw_text_box(0, 130, 240, &AF_S, TR_EX_HINT[tr_cfg.ex], T_MID, 1);
             }
