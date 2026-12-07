@@ -67,15 +67,34 @@ static const struct { const uint8_t *scale; uint8_t n; } TR_DG_LEVEL[] = {
  * which unlock more item_ids for trainer_stats_pick_weighted to choose from). */
 static const uint8_t TR_ML_LEVEL[] = {2, 3, 4};
 
+/* spec 3.5: "plus a 'custom' level" for every exercise except MELODY (TR_ML_LEVEL's own comment:
+ * there's nothing to toggle, its level just picks a sequence length) — one extra slot past the
+ * predefined ones, tr_cfg.custom_*_mask's bits picked by the player via B_EDIT (trainer_input). */
 static uint32_t tr_level_count(trainer_exercise_t ex)
 {
     switch (ex) {
-    case TRAINER_EX_INTERVAL: return (uint32_t)NELEM(TR_IV_LEVEL);
-    case TRAINER_EX_CHORD:    return (uint32_t)NELEM(TR_CH_LEVEL);
+    case TRAINER_EX_INTERVAL: return (uint32_t)NELEM(TR_IV_LEVEL) + 1u;
+    case TRAINER_EX_CHORD:    return (uint32_t)NELEM(TR_CH_LEVEL) + 1u;
     case TRAINER_EX_MELODY:   return (uint32_t)NELEM(TR_ML_LEVEL);
-    default:                  return (uint32_t)NELEM(TR_DG_LEVEL);
+    default:                  return (uint32_t)NELEM(TR_DG_LEVEL) + 1u;
     }
 }
+static bool tr_level_is_custom(trainer_exercise_t ex, uint32_t level)
+{
+    return ex != TRAINER_EX_MELODY && level == tr_level_count(ex) - 1u;
+}
+
+static struct {
+    trainer_exercise_t ex; uint32_t level; uint32_t total_questions;
+    uint32_t timbre, tempo, fb_vel;             /* indices into TR_TIMBRE/TR_TEMPO_MS/TR_FB_VEL */
+    uint32_t lang;                               /* trainer_lang_t; 0 = TR_LANG_EN (defined further
+                                                  * down, after this struct: the field just needs
+                                                  * to be wide enough) */
+    uint32_t custom_iv_mask;   /* bit (semitone - 1), semitone 1..12: the custom level's (spec 3.5)
+                                * enabled intervals */
+    uint32_t custom_ch_mask;   /* TRAINER_CHORD_QUALITY_BIT(...) OR'd together */
+    uint32_t custom_dg_mask;   /* TRAINER_SCALE_BIT(...) OR'd together */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u};
 
 /* ----------------------------------------------------------- generation --- */
 /* Each of these builds the small list of item_ids the current level allows, lets trainer_stats.h
@@ -86,9 +105,17 @@ static bool tr_generate_interval(uint32_t level, trainer_rng_t *rng, const train
 {
     uint32_t ids[12u * 3u], n = 0, i, d, pick, chosen;
     trainer_interval_config_t cfg;
-    for (i = 0; i < TR_IV_LEVEL[level].n; i++)
-        for (d = 0; d < 3u; d++)                                    /* ASC, DESC, HARMONIC (MIXED is never stored) */
-            ids[n++] = TRAINER_INTERVAL_ITEM_ID(TR_IV_LEVEL[level].semitones[i], d);
+    if (tr_level_is_custom(TRAINER_EX_INTERVAL, level)) {
+        for (i = 1; i <= 12u; i++)
+            if (tr_cfg.custom_iv_mask & (1u << (i - 1u)))
+                for (d = 0; d < 3u; d++)
+                    ids[n++] = TRAINER_INTERVAL_ITEM_ID(i, d);
+    } else {
+        for (i = 0; i < TR_IV_LEVEL[level].n; i++)
+            for (d = 0; d < 3u; d++)                                /* ASC, DESC, HARMONIC (MIXED is never stored) */
+                ids[n++] = TRAINER_INTERVAL_ITEM_ID(TR_IV_LEVEL[level].semitones[i], d);
+    }
+    if (!n) return false;                                           /* custom mask emptied: no item to ask */
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
     cfg.semitone_mask = TRAINER_SEMITONE_BIT((chosen >> 4) & 0xFFu);
@@ -100,8 +127,15 @@ static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_
 {
     uint32_t ids[16], n = 0, i, pick, chosen;
     trainer_chord_config_t cfg;
-    for (i = 0; i < TR_CH_LEVEL[level].n; i++)
-        ids[n++] = TRAINER_CHORD_ITEM_ID(TR_CH_LEVEL[level].quality[i], TRAINER_VOICING_BLOCK);
+    if (tr_level_is_custom(TRAINER_EX_CHORD, level)) {
+        for (i = 0; i < (uint32_t)TRAINER_CHORD_QUALITY_COUNT; i++)
+            if (tr_cfg.custom_ch_mask & (1u << i))
+                ids[n++] = TRAINER_CHORD_ITEM_ID(i, TRAINER_VOICING_BLOCK);
+    } else {
+        for (i = 0; i < TR_CH_LEVEL[level].n; i++)
+            ids[n++] = TRAINER_CHORD_ITEM_ID(TR_CH_LEVEL[level].quality[i], TRAINER_VOICING_BLOCK);
+    }
+    if (!n) return false;
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
     cfg.quality_mask = TRAINER_CHORD_QUALITY_BIT((chosen >> 4) & 0xFFu);
@@ -112,11 +146,19 @@ static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_
 }
 static bool tr_generate_degree(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[24], n = 0, s, d, pick, chosen;
+    uint32_t ids[32], n = 0, s, d, pick, chosen;   /* worst case custom (all 3 scales): 7+7+12 = 26 */
     trainer_degree_config_t cfg;
-    for (s = 0; s < TR_DG_LEVEL[level].n; s++)
-        for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)TR_DG_LEVEL[level].scale[s]); d++)
-            ids[n++] = TRAINER_DEGREE_ITEM_ID(TR_DG_LEVEL[level].scale[s], d);
+    if (tr_level_is_custom(TRAINER_EX_DEGREE, level)) {
+        for (s = 0; s < (uint32_t)TRAINER_SCALE_TYPE_COUNT; s++)
+            if (tr_cfg.custom_dg_mask & (1u << s))
+                for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)s); d++)
+                    ids[n++] = TRAINER_DEGREE_ITEM_ID(s, d);
+    } else {
+        for (s = 0; s < TR_DG_LEVEL[level].n; s++)
+            for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)TR_DG_LEVEL[level].scale[s]); d++)
+                ids[n++] = TRAINER_DEGREE_ITEM_ID(TR_DG_LEVEL[level].scale[s], d);
+    }
+    if (!n) return false;
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
     cfg.scale_mask = TRAINER_SCALE_BIT((chosen >> 4) & 0xFFu);
@@ -177,6 +219,7 @@ typedef enum {
     TR_S_SESSION_DONE, TR_S_CORRECT, TR_S_WRONG, TR_S_LISTENING, TR_S_YOUR_ANSWER,
     TR_S_DONE_FOOTER, TR_S_ASKING_FOOTER, TR_S_MISS, TR_S_AVG, TR_S_DEGREE, TR_S_DEG_ABBR, TR_S_LEN, TR_S_INF,
     TR_S_RESET_CONFIRM, TR_S_RESET_DONE,
+    TR_S_CUSTOM, TR_S_CUSTOM_SHORT, TR_S_ON, TR_S_OFF, TR_S_EDIT_FOOTER,
     TR_S_COUNT
 } tr_str_id_t;
 static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
@@ -184,21 +227,18 @@ static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
         "SESSION DONE", "CORRECT", "WRONG", "LISTEN...", "YOUR ANSWER",
         "PLAY=NEW SESSION  HOME=EXIT", "PLAY=AGAIN  REC=ANSWER  HOME=EXIT", "MISS ", "AVG ", "DEGREE ", "DEG ", "LEN:", "INF",
         "RESET STATS? PRESS SAVE AGAIN", "STATS RESET",
+        "CUSTOM LEVEL", "CUSTOM", "ON", "OFF", "KNOB4=ITEM  FX=TOGGLE  EDIT=DONE",
     }, {
         "SESSIONE FINITA", "GIUSTO", "SBAGLIATO", "ASCOLTA...", "RISPOSTA",
         "PLAY=NUOVA SESSIONE  HOME=ESCI", "PLAY=RIPETI  REC=RISPOSTA  HOME=ESCI", "ERRORE ", "MEDIA ", "GRADO ", "GR ", "LUNGH:", "INF",
         "AZZERARE STATISTICHE? PREMI SAVE", "STATISTICHE AZZERATE",
+        "LIVELLO PERSONALIZZATO", "PERSONAL.", "ON", "OFF", "MANOPOLA4=VOCE  FX=ATTIVA/DISATTIVA  EDIT=FINE",
     },
 };
 
 static trainer_rng_t tr_rng;
 static trainer_stats_t tr_stats;
 static trainer_session_t tr_sess;
-static struct {
-    trainer_exercise_t ex; uint32_t level; uint32_t total_questions;
-    uint32_t timbre, tempo, fb_vel;             /* indices into TR_TIMBRE/TR_TEMPO_MS/TR_FB_VEL */
-    uint32_t lang;                               /* trainer_lang_t */
-} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, TR_LANG_EN};
 
 /* Session length (spec 3.5: "sessione di N domande (10/20/50/infinita)"), cycled with the
  * ALGORITHM encoder (free while the Trainer overlay is up: ui_input.c's ui.trainer check returns
@@ -261,6 +301,8 @@ static char tr_set_shown_buf[20];  /* the longest it holds: "FEEDBACK VOL " (13)
 #define TR_RESET_ARM_MS 3000u
 static uint32_t tr_reset_armed_t0; /* 0 = not armed */
 static uint32_t tr_reset_done_t0;  /* 0 = not showing the post-reset flash */
+static uint8_t tr_editing;         /* custom level editing (spec 3.5): B_EDIT toggles this on/off */
+static uint32_t tr_edit_item;      /* index into tr_custom_universe_count(tr_cfg.ex), EN_K4-scrolled */
 static uint32_t tr_prev_held_mask;
 static tr_sched_ev_t tr_sched[TRAINER_MAX_EVENTS];
 static uint8_t tr_sched_n;
@@ -371,7 +413,8 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_HDR 11u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang */
+#define TR_PERSIST_HDR 16u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
+                                        * (11) + custom_iv_mask(2) + custom_ch_mask(2) + custom_dg_mask(1) */
 #define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
@@ -392,6 +435,9 @@ static void tr_load_persisted(void)
         tr_cfg.tempo = buf[8] < NELEM(TR_TEMPO_MS) ? buf[8] : 2u;
         tr_cfg.fb_vel = buf[9] < NELEM(TR_FB_VEL) ? buf[9] : 2u;
         tr_cfg.lang = buf[10] < (uint32_t)TR_LANG_COUNT ? buf[10] : TR_LANG_EN;
+        tr_cfg.custom_iv_mask = (uint32_t)buf[11] | ((uint32_t)buf[12] << 8);
+        tr_cfg.custom_ch_mask = (uint32_t)buf[13] | ((uint32_t)buf[14] << 8);
+        tr_cfg.custom_dg_mask = buf[15];
     }
 }
 static void tr_save_persisted(void)
@@ -408,6 +454,11 @@ static void tr_save_persisted(void)
     buf[8] = (uint8_t)tr_cfg.tempo;
     buf[9] = (uint8_t)tr_cfg.fb_vel;
     buf[10] = (uint8_t)tr_cfg.lang;
+    buf[11] = (uint8_t)(tr_cfg.custom_iv_mask & 0xFFu);
+    buf[12] = (uint8_t)((tr_cfg.custom_iv_mask >> 8) & 0xFFu);
+    buf[13] = (uint8_t)(tr_cfg.custom_ch_mask & 0xFFu);
+    buf[14] = (uint8_t)((tr_cfg.custom_ch_mask >> 8) & 0xFFu);
+    buf[15] = (uint8_t)(tr_cfg.custom_dg_mask & 0xFFu);
     blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
         st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
@@ -422,6 +473,46 @@ static void tr_restart_session(void)
     trainer_session_start(&tr_sess, tr_cfg.ex, tr_cfg.total_questions);
     tr_next_question();
 }
+/* Custom level (spec 3.5): which exercise's mask B_EDIT/EN_K4/B_FX (trainer_input) operate on, how
+ * many items it spans, and what to call each one — all keyed the same way tr_generate_* already
+ * reads the mask. MELODY is never passed here (tr_level_is_custom is false for it). */
+static uint32_t *tr_custom_mask_ptr(trainer_exercise_t ex)
+{
+    switch (ex) {
+    case TRAINER_EX_INTERVAL: return &tr_cfg.custom_iv_mask;
+    case TRAINER_EX_CHORD:    return &tr_cfg.custom_ch_mask;
+    default:                  return &tr_cfg.custom_dg_mask;      /* TRAINER_EX_DEGREE */
+    }
+}
+static uint32_t tr_custom_universe_count(trainer_exercise_t ex)
+{
+    switch (ex) {
+    case TRAINER_EX_INTERVAL: return 12u;
+    case TRAINER_EX_CHORD:    return (uint32_t)TRAINER_CHORD_QUALITY_COUNT;
+    default:                  return (uint32_t)TRAINER_SCALE_TYPE_COUNT;
+    }
+}
+static const char *tr_custom_item_name(trainer_exercise_t ex, uint32_t item_idx)
+{
+    static const char *const SCALE_NAME[TR_LANG_COUNT][TRAINER_SCALE_TYPE_COUNT] = {
+        {"MAJOR", "MINOR", "CHROMATIC"}, {"MAGGIORE", "MINORE", "CROMATICO"},
+    };
+    switch (ex) {
+    case TRAINER_EX_INTERVAL: return trainer_interval_name((uint8_t)(item_idx + 1u));
+    case TRAINER_EX_CHORD:    return trainer_chord_quality_name((trainer_chord_quality_t)item_idx);
+    default:                  return SCALE_NAME[tr_cfg.lang][item_idx];
+    }
+}
+/* First-run default for each exercise's custom mask: the same items as its L1 (the easiest
+ * predefined level), so the custom level starts out usable rather than empty. Overwritten by
+ * tr_load_persisted() right after, if a saved mask exists. */
+static void tr_custom_mask_defaults(void)
+{
+    uint32_t i;
+    for (i = 0; i < NELEM(TR_IV_L1); i++) tr_cfg.custom_iv_mask |= 1u << (TR_IV_L1[i] - 1u);
+    for (i = 0; i < NELEM(TR_CH_L1); i++) tr_cfg.custom_ch_mask |= 1u << TR_CH_L1[i];
+    for (i = 0; i < NELEM(TR_DG_L1); i++) tr_cfg.custom_dg_mask |= 1u << TR_DG_L1[i];
+}
 static void tr_enter(void)
 {
     if (!tr_rng.state) {                     /* trainer_rng_t's only field; 0 only before the first seed */
@@ -430,6 +521,7 @@ static void tr_enter(void)
                                                * below): BSS zero-init is not good enough on its own
                                                * since trainer_stats_rating_update()'s baseline is
                                                * TRAINER_RATING_BASE, not 0 */
+        tr_custom_mask_defaults();
 #if FELUCCA_FLASH
         tr_load_persisted();                 /* once per power-on: restore stats + exercise/level */
 #endif
@@ -445,6 +537,7 @@ static void tr_exit(void)
 #if FELUCCA_FLASH
     tr_save_persisted();
 #endif
+    tr_editing = 0;
     ui.trainer = 0;
     ui.force = 1;
 }
@@ -467,8 +560,23 @@ static void tr_switch_exercise(int32_t dir)
     if (ex >= TRAINER_EX_COUNT) ex = 0;
     tr_cfg.ex = (trainer_exercise_t)ex;
     tr_cfg.level = 0;
+    tr_editing = 0;
     tr_restart_session();                               /* a new exercise starts a new session (spec 3.5's
                                                           * summary is per exercise run, not mixed across them) */
+}
+/* Toggles whether item_idx is in ex's custom mask, refusing to clear the last enabled bit (an
+ * empty mask would make tr_generate_* return false and freeze the question on screen). Re-rolls
+ * the current question if ex's custom level is the one playing, so a just-disabled item can't
+ * still be asked. */
+static void tr_custom_toggle(trainer_exercise_t ex, uint32_t item_idx)
+{
+    uint32_t *mask = tr_custom_mask_ptr(ex);
+    uint32_t bit = 1u << item_idx;
+    if ((*mask & bit) && *mask == bit)
+        return;
+    *mask ^= bit;
+    if (ex == tr_cfg.ex && tr_level_is_custom(ex, tr_cfg.level))
+        tr_next_question();
 }
 /* Suonando (spec 3.3): the answer is whatever is held on the keybed when every key is let go
  * again — one note for an interval or a degree, a cluster for a chord — read straight from
@@ -640,6 +748,26 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
           tr_set_shown_buf[len] = 0;
           tr_set_shown_t0 = fm1_ms;
       } }
+    if (tr_cfg.ex != TRAINER_EX_MELODY && (pressed >> panel.btn[B_EDIT]) & 1u) {   /* spec 3.5: custom
+                                                                                     * level editing */
+        if (tr_editing) {
+            tr_editing = 0;
+        } else {
+            uint32_t custom_level = tr_level_count(tr_cfg.ex) - 1u;
+            if (tr_cfg.level != custom_level) { tr_cfg.level = custom_level; tr_next_question(); }
+            tr_editing = 1;
+            tr_edit_item = 0;
+        }
+    }
+    if (tr_editing) {                           /* EN_K4 scrolls the highlighted item, B_FX toggles it;
+                                                  * everything else (gameplay, PLAY/REC/OCT/SELECT) waits */
+        uint32_t universe = tr_custom_universe_count(tr_cfg.ex);
+        int32_t s = panel_enc(EN_K4);
+        if (s) tr_edit_item = (uint32_t)(((int32_t)tr_edit_item + s + (int32_t)universe) % (int32_t)universe);
+        if ((pressed >> panel.btn[B_FX]) & 1u)
+            tr_custom_toggle(tr_cfg.ex, tr_edit_item);
+        return;
+    }
     if (!done) {
         tr_sched_poll();
         if (tr_cfg.ex == TRAINER_EX_MELODY)
@@ -717,10 +845,26 @@ static void draw_trainer(void)
     char buf[32];
     uint32_t len;
     lcd_fill(0, 0, 240, 240, T_BG);
+    if (tr_editing) {                           /* spec 3.5: custom level editing, a full-screen takeover
+                                                  * like the DONE summary below */
+        uint32_t mask = *tr_custom_mask_ptr(tr_cfg.ex);
+        int on = (int)((mask >> tr_edit_item) & 1u);
+        draw_text_box(0, 10, 240, &AF_M, TR_EX_NAME[tr_cfg.lang][tr_cfg.ex], T_TEXT, 1);
+        draw_text_box(0, 70, 240, &AF_L, tr_str(TR_S_CUSTOM), T_THEME, 1);
+        draw_text_box(0, 118, 240, &AF_M, tr_custom_item_name(tr_cfg.ex, tr_edit_item), T_TEXT, 1);
+        draw_text_box(0, 150, 240, &AF_M, tr_str(on ? TR_S_ON : TR_S_OFF), on ? T_OK : T_DIM, 1);
+        draw_text_box(0, 218, 240, &AF_S, tr_str(TR_S_EDIT_FOOTER), T_DIM, 1);
+        lcd_sync();
+        return;
+    }
     draw_text_box(0, 10, 240, &AF_M, TR_EX_NAME[tr_cfg.lang][tr_cfg.ex], T_TEXT, 1);
-    buf[0] = 'L'; buf[1] = (char)('1' + tr_cfg.level);
-    buf[2] = ' '; buf[3] = ' '; buf[4] = ' '; buf[5] = 'E'; buf[6] = 'L'; buf[7] = 'O'; buf[8] = ' ';
-    len = 9u + tr_fmt_u32(buf + 9, tr_stats.rating[tr_cfg.ex]);
+    if (tr_level_is_custom(tr_cfg.ex, tr_cfg.level)) {
+        len = tr_copy_str(buf, tr_str(TR_S_CUSTOM_SHORT));
+    } else {
+        buf[0] = 'L'; buf[1] = (char)('1' + tr_cfg.level); len = 2u;
+    }
+    buf[len++] = ' '; buf[len++] = ' '; buf[len++] = ' '; buf[len++] = 'E'; buf[len++] = 'L'; buf[len++] = 'O'; buf[len++] = ' ';
+    len += tr_fmt_u32(buf + len, tr_stats.rating[tr_cfg.ex]);
     buf[len] = 0;
     draw_text_box(0, 30, 240, &AF_S, buf, T_MID, 1);
     if (tr_sess.state == TRAINER_SESSION_DONE) {        /* spec 3.5: "riepilogo finale" once total_questions
