@@ -28,7 +28,9 @@ correct answer, **OCT-/OCT+** change the level, the **SELECT** encoder switches 
 infinite), the **PRESETS** encoder picks the timbre (electric piano / organ / piano / pad), **KNOB
 1** sets the tempo, **KNOB 2** the feedback-replay volume (separate from the question's own, fixed
 volume), and **KNOB 3** the display language (English / Italian) — each flashed on screen as it's
-turned. Answer by playing the note(s) on the keybed. Once a fixed-length session ends, its summary
+turned. **SAVE** resets the per-exercise statistics, with a confirmation: press it once to arm
+("RESET STATS? PRESS SAVE AGAIN"), then again within a few seconds to actually reset. Answer by
+playing the note(s) on the keybed. Once a fixed-length session ends, its summary
 (score, average response time, most-missed item) stays on screen until **PLAY** starts a new one.
 The screen also shows a per-exercise Elo-like skill rating, and the keybed lights up to follow the
 question as it plays and, once you've answered, to show the correct key(s).
@@ -54,6 +56,11 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   maj7/dom7/min7/m7b5/dim7) and degree level (all 12 chromatic degrees, not just the 7 diatonic
   ones), adjustable sound settings (timbre, tempo, feedback volume, all persisted), and a
   selectable English/Italian display language (spec 3.8), English by default.
+- **Beyond Phase 4 — finishing the spec's remaining items** (still software-only, Phase 3
+  unaffected): a reset-statistics gesture (spec 3.5 — hold **SAVE** twice to confirm) is done;
+  "Scegliendo" answer mode (3.3), a custom level per exercise (3.5), selectable note names (3.8),
+  and the three post-MVP exercises (harmonic progressions, scale/mode recognition, pitch
+  reference — 3.2) are in progress.
 
 ## Building it yourself
 

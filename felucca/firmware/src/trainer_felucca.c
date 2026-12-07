@@ -176,15 +176,18 @@ static const char *const TR_EX_HINT[TR_LANG_COUNT][TRAINER_EX_COUNT] = {
 typedef enum {
     TR_S_SESSION_DONE, TR_S_CORRECT, TR_S_WRONG, TR_S_LISTENING, TR_S_YOUR_ANSWER,
     TR_S_DONE_FOOTER, TR_S_ASKING_FOOTER, TR_S_MISS, TR_S_AVG, TR_S_DEGREE, TR_S_DEG_ABBR, TR_S_LEN, TR_S_INF,
+    TR_S_RESET_CONFIRM, TR_S_RESET_DONE,
     TR_S_COUNT
 } tr_str_id_t;
 static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
     {
         "SESSION DONE", "CORRECT", "WRONG", "LISTEN...", "YOUR ANSWER",
         "PLAY=NEW SESSION  HOME=EXIT", "PLAY=AGAIN  REC=ANSWER  HOME=EXIT", "MISS ", "AVG ", "DEGREE ", "DEG ", "LEN:", "INF",
+        "RESET STATS? PRESS SAVE AGAIN", "STATS RESET",
     }, {
         "SESSIONE FINITA", "GIUSTO", "SBAGLIATO", "ASCOLTA...", "RISPOSTA",
         "PLAY=NUOVA SESSIONE  HOME=ESCI", "PLAY=RIPETI  REC=RISPOSTA  HOME=ESCI", "ERRORE ", "MEDIA ", "GRADO ", "GR ", "LUNGH:", "INF",
+        "AZZERARE STATISTICHE? PREMI SAVE", "STATISTICHE AZZERATE",
     },
 };
 
@@ -251,6 +254,13 @@ static uint32_t tr_feedback_t0;
 static uint32_t tr_len_shown_t0;   /* 0 = not showing; the ALGO knob has no other feedback (draw_trainer) */
 static uint32_t tr_set_shown_t0;   /* same idea, for whichever of PRESETS/KNOB 1/KNOB 2 turned last */
 static char tr_set_shown_buf[20];  /* the longest it holds: "FEEDBACK VOL " (13) + up to 3 digits + NUL */
+/* Reset statistics (spec 3.5), on SAVE (unused elsewhere while ui.trainer: ui_input.c's B_SAVE
+ * hold/UNDO handling sits after the ui.trainer early-return). First press arms a confirmation
+ * shown in the hint slot for TR_RESET_ARM_MS; a second press within that window resets, any later
+ * one re-arms instead. No separate cancel: the arm just expires. */
+#define TR_RESET_ARM_MS 3000u
+static uint32_t tr_reset_armed_t0; /* 0 = not armed */
+static uint32_t tr_reset_done_t0;  /* 0 = not showing the post-reset flash */
 static uint32_t tr_prev_held_mask;
 static tr_sched_ev_t tr_sched[TRAINER_MAX_EVENTS];
 static uint8_t tr_sched_n;
@@ -581,6 +591,15 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
     int done = tr_sess.state == TRAINER_SESSION_DONE;
     (void)notes;
     if ((pressed >> panel.btn[B_HOME]) & 1u) { tr_exit(); return; }
+    if ((pressed >> panel.btn[B_SAVE]) & 1u) {          /* spec 3.5: reset statistics, with confirmation */
+        if (tr_reset_armed_t0 && fm1_ms - tr_reset_armed_t0 < TR_RESET_ARM_MS) {
+            trainer_stats_init(&tr_stats);
+            tr_reset_armed_t0 = 0;
+            tr_reset_done_t0 = fm1_ms;
+        } else {
+            tr_reset_armed_t0 = fm1_ms;
+        }
+    }
     { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
                                                           * it: flash the value briefly, draw_trainer) */
       if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
@@ -740,7 +759,13 @@ static void draw_trainer(void)
     } else {
         draw_text_box(0, 100, 240, &AF_M, tr_str(tr_playing ? TR_S_LISTENING : TR_S_YOUR_ANSWER), T_TEXT, 1);
         if (!tr_playing) {
-            if (tr_len_shown_t0 && fm1_ms - tr_len_shown_t0 < 1500u) {   /* ALGO just turned: show its new
+            if (tr_reset_armed_t0 && fm1_ms - tr_reset_armed_t0 < TR_RESET_ARM_MS) {      /* spec 3.5: armed,
+                                                                                            * waiting for the
+                                                                                            * confirming 2nd SAVE */
+                draw_text_box(0, 130, 240, &AF_S, tr_str(TR_S_RESET_CONFIRM), T_WARN, 1);
+            } else if (tr_reset_done_t0 && fm1_ms - tr_reset_done_t0 < 1500u) {
+                draw_text_box(0, 130, 240, &AF_S, tr_str(TR_S_RESET_DONE), T_THEME, 1);
+            } else if (tr_len_shown_t0 && fm1_ms - tr_len_shown_t0 < 1500u) {   /* ALGO just turned: show its new
                                                                           * value instead of the usual hint */
                 uint32_t n = TR_SESSION_LENGTHS[tr_session_length_index()];
                 len = tr_copy_str(buf, tr_str(TR_S_LEN));
