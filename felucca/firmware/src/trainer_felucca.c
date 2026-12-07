@@ -94,27 +94,68 @@ static struct {
                                 * enabled intervals */
     uint32_t custom_ch_mask;   /* TRAINER_CHORD_QUALITY_BIT(...) OR'd together */
     uint32_t custom_dg_mask;   /* TRAINER_SCALE_BIT(...) OR'd together */
-} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u};
+    uint32_t answer_mode;      /* tr_answer_mode_t (spec 3.3): 0 = Suonando, 1 = Scegliendo. Never
+                                * used for MELODY, which stays Suonando-only (tr_switch_exercise
+                                * resets it back to 0 on entering MELODY) */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u, 0u};
+typedef enum { TR_ANSWER_PLAYED = 0, TR_ANSWER_CHOSEN } tr_answer_mode_t;
 
 /* ----------------------------------------------------------- generation --- */
-/* Each of these builds the small list of item_ids the current level allows, lets trainer_stats.h
- * pick one (spec 3.5: wrong-more-often items come up more often), then narrows the real generator's
- * config to that single item so the tested trainer/ code still does the actual construction (root
- * note, event list, item_id) — this file never builds a trainer_question_t by hand. */
+/* The item_ids the current level (predefined or custom) allows for ex, for tr_generate_* below to
+ * weight-pick among (spec 3.5) and for "Scegliendo" (spec 3.3, tr_choose_poll) to list and grade
+ * against: both need exactly the same enumeration, so it lives in one place. 36 is the largest any
+ * exercise ever needs (interval's custom level: up to 12 semitones x 3 directions). */
+#define TR_ENUM_MAX 36u
+static uint32_t tr_enum_items(trainer_exercise_t ex, uint32_t level, uint32_t *ids)
+{
+    uint32_t n = 0, i, d, s;
+    switch (ex) {
+    case TRAINER_EX_INTERVAL:
+        if (tr_level_is_custom(ex, level)) {
+            for (i = 1; i <= 12u; i++)
+                if (tr_cfg.custom_iv_mask & (1u << (i - 1u)))
+                    for (d = 0; d < 3u; d++)
+                        ids[n++] = TRAINER_INTERVAL_ITEM_ID(i, d);
+        } else {
+            for (i = 0; i < TR_IV_LEVEL[level].n; i++)
+                for (d = 0; d < 3u; d++)                            /* ASC, DESC, HARMONIC (MIXED never stored) */
+                    ids[n++] = TRAINER_INTERVAL_ITEM_ID(TR_IV_LEVEL[level].semitones[i], d);
+        }
+        break;
+    case TRAINER_EX_CHORD:
+        if (tr_level_is_custom(ex, level)) {
+            for (i = 0; i < (uint32_t)TRAINER_CHORD_QUALITY_COUNT; i++)
+                if (tr_cfg.custom_ch_mask & (1u << i))
+                    ids[n++] = TRAINER_CHORD_ITEM_ID(i, TRAINER_VOICING_BLOCK);
+        } else {
+            for (i = 0; i < TR_CH_LEVEL[level].n; i++)
+                ids[n++] = TRAINER_CHORD_ITEM_ID(TR_CH_LEVEL[level].quality[i], TRAINER_VOICING_BLOCK);
+        }
+        break;
+    default:                                                        /* TRAINER_EX_DEGREE (never MELODY) */
+        if (tr_level_is_custom(ex, level)) {
+            for (s = 0; s < (uint32_t)TRAINER_SCALE_TYPE_COUNT; s++)
+                if (tr_cfg.custom_dg_mask & (1u << s))
+                    for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)s); d++)
+                        ids[n++] = TRAINER_DEGREE_ITEM_ID(s, d);
+        } else {
+            for (s = 0; s < TR_DG_LEVEL[level].n; s++)
+                for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)TR_DG_LEVEL[level].scale[s]); d++)
+                    ids[n++] = TRAINER_DEGREE_ITEM_ID(TR_DG_LEVEL[level].scale[s], d);
+        }
+        break;
+    }
+    return n;
+}
+/* Each of these lets trainer_stats.h pick one of tr_enum_items()'s ids (spec 3.5: wrong-more-often
+ * items come up more often), then narrows the real generator's config to that single item so the
+ * tested trainer/ code still does the actual construction (root note, event list, item_id) — this
+ * file never builds a trainer_question_t by hand. */
 static bool tr_generate_interval(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[12u * 3u], n = 0, i, d, pick, chosen;
+    uint32_t ids[TR_ENUM_MAX], n, pick, chosen;
     trainer_interval_config_t cfg;
-    if (tr_level_is_custom(TRAINER_EX_INTERVAL, level)) {
-        for (i = 1; i <= 12u; i++)
-            if (tr_cfg.custom_iv_mask & (1u << (i - 1u)))
-                for (d = 0; d < 3u; d++)
-                    ids[n++] = TRAINER_INTERVAL_ITEM_ID(i, d);
-    } else {
-        for (i = 0; i < TR_IV_LEVEL[level].n; i++)
-            for (d = 0; d < 3u; d++)                                /* ASC, DESC, HARMONIC (MIXED is never stored) */
-                ids[n++] = TRAINER_INTERVAL_ITEM_ID(TR_IV_LEVEL[level].semitones[i], d);
-    }
+    n = tr_enum_items(TRAINER_EX_INTERVAL, level, ids);
     if (!n) return false;                                           /* custom mask emptied: no item to ask */
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
@@ -125,16 +166,9 @@ static bool tr_generate_interval(uint32_t level, trainer_rng_t *rng, const train
 }
 static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[16], n = 0, i, pick, chosen;
+    uint32_t ids[TR_ENUM_MAX], n, pick, chosen;
     trainer_chord_config_t cfg;
-    if (tr_level_is_custom(TRAINER_EX_CHORD, level)) {
-        for (i = 0; i < (uint32_t)TRAINER_CHORD_QUALITY_COUNT; i++)
-            if (tr_cfg.custom_ch_mask & (1u << i))
-                ids[n++] = TRAINER_CHORD_ITEM_ID(i, TRAINER_VOICING_BLOCK);
-    } else {
-        for (i = 0; i < TR_CH_LEVEL[level].n; i++)
-            ids[n++] = TRAINER_CHORD_ITEM_ID(TR_CH_LEVEL[level].quality[i], TRAINER_VOICING_BLOCK);
-    }
+    n = tr_enum_items(TRAINER_EX_CHORD, level, ids);
     if (!n) return false;
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
@@ -146,18 +180,9 @@ static bool tr_generate_chord(uint32_t level, trainer_rng_t *rng, const trainer_
 }
 static bool tr_generate_degree(uint32_t level, trainer_rng_t *rng, const trainer_stats_t *st, trainer_question_t *out)
 {
-    uint32_t ids[32], n = 0, s, d, pick, chosen;   /* worst case custom (all 3 scales): 7+7+12 = 26 */
+    uint32_t ids[TR_ENUM_MAX], n, pick, chosen;
     trainer_degree_config_t cfg;
-    if (tr_level_is_custom(TRAINER_EX_DEGREE, level)) {
-        for (s = 0; s < (uint32_t)TRAINER_SCALE_TYPE_COUNT; s++)
-            if (tr_cfg.custom_dg_mask & (1u << s))
-                for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)s); d++)
-                    ids[n++] = TRAINER_DEGREE_ITEM_ID(s, d);
-    } else {
-        for (s = 0; s < TR_DG_LEVEL[level].n; s++)
-            for (d = 1; d <= trainer_degree_count((trainer_scale_type_t)TR_DG_LEVEL[level].scale[s]); d++)
-                ids[n++] = TRAINER_DEGREE_ITEM_ID(TR_DG_LEVEL[level].scale[s], d);
-    }
+    n = tr_enum_items(TRAINER_EX_DEGREE, level, ids);
     if (!n) return false;
     pick = trainer_stats_pick_weighted(st, ids, n, rng);
     chosen = ids[pick];
@@ -220,6 +245,7 @@ typedef enum {
     TR_S_DONE_FOOTER, TR_S_ASKING_FOOTER, TR_S_MISS, TR_S_AVG, TR_S_DEGREE, TR_S_DEG_ABBR, TR_S_LEN, TR_S_INF,
     TR_S_RESET_CONFIRM, TR_S_RESET_DONE,
     TR_S_CUSTOM, TR_S_CUSTOM_SHORT, TR_S_ON, TR_S_OFF, TR_S_EDIT_FOOTER,
+    TR_S_CHOOSE, TR_S_CHOOSE_FOOTER, TR_S_DIR_UP, TR_S_DIR_DOWN, TR_S_DIR_TOGETHER,
     TR_S_COUNT
 } tr_str_id_t;
 static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
@@ -228,11 +254,13 @@ static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
         "PLAY=NEW SESSION  HOME=EXIT", "PLAY=AGAIN  REC=ANSWER  HOME=EXIT", "MISS ", "AVG ", "DEGREE ", "DEG ", "LEN:", "INF",
         "RESET STATS? PRESS SAVE AGAIN", "STATS RESET",
         "CUSTOM LEVEL", "CUSTOM", "ON", "OFF", "KNOB4=ITEM  FX=TOGGLE  EDIT=DONE",
+        "CHOOSE:", "KNOB4=ITEM  FX=SELECT  GLO=SUONANDO", " UP", " DOWN", " TOGETHER",
     }, {
         "SESSIONE FINITA", "GIUSTO", "SBAGLIATO", "ASCOLTA...", "RISPOSTA",
         "PLAY=NUOVA SESSIONE  HOME=ESCI", "PLAY=RIPETI  REC=RISPOSTA  HOME=ESCI", "ERRORE ", "MEDIA ", "GRADO ", "GR ", "LUNGH:", "INF",
         "AZZERARE STATISTICHE? PREMI SAVE", "STATISTICHE AZZERATE",
         "LIVELLO PERSONALIZZATO", "PERSONAL.", "ON", "OFF", "MANOPOLA4=VOCE  FX=ATTIVA/DISATTIVA  EDIT=FINE",
+        "SCEGLI:", "MANOPOLA4=VOCE  FX=SCEGLI  GLO=SUONANDO", " SU", " GIU", " INSIEME",
     },
 };
 
@@ -303,6 +331,7 @@ static uint32_t tr_reset_armed_t0; /* 0 = not armed */
 static uint32_t tr_reset_done_t0;  /* 0 = not showing the post-reset flash */
 static uint8_t tr_editing;         /* custom level editing (spec 3.5): B_EDIT toggles this on/off */
 static uint32_t tr_edit_item;      /* index into tr_custom_universe_count(tr_cfg.ex), EN_K4-scrolled */
+static uint32_t tr_choose_idx;      /* Scegliendo (spec 3.3): index into tr_enum_items(), EN_K4-scrolled */
 static uint32_t tr_prev_held_mask;
 static tr_sched_ev_t tr_sched[TRAINER_MAX_EVENTS];
 static uint8_t tr_sched_n;
@@ -382,6 +411,7 @@ static void tr_next_question(void)
     }
     tr_prev_held_mask = 0;
     tr_melody_reset();
+    tr_choose_idx = 0;
 }
 /* Re-arms the question just answered wrong, instead of generating a new one: the player keeps
  * hearing and answering the same prompt until they get it right, rather than it quietly rotating
@@ -393,6 +423,7 @@ static void tr_retry_question(void)
     tr_schedule_play(&tr_sess.current, TR_VEL);
     tr_prev_held_mask = 0;
     tr_melody_reset();
+    tr_choose_idx = 0;
 }
 static void tr_advance(void)
 {
@@ -413,8 +444,9 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_HDR 16u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
-                                        * (11) + custom_iv_mask(2) + custom_ch_mask(2) + custom_dg_mask(1) */
+#define TR_PERSIST_HDR 17u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
+                                        * (11) + custom_iv_mask(2) + custom_ch_mask(2) + custom_dg_mask(1)
+                                        * + answer_mode(1) */
 #define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
@@ -438,6 +470,7 @@ static void tr_load_persisted(void)
         tr_cfg.custom_iv_mask = (uint32_t)buf[11] | ((uint32_t)buf[12] << 8);
         tr_cfg.custom_ch_mask = (uint32_t)buf[13] | ((uint32_t)buf[14] << 8);
         tr_cfg.custom_dg_mask = buf[15];
+        tr_cfg.answer_mode = buf[16] <= (uint8_t)TR_ANSWER_CHOSEN && tr_cfg.ex != TRAINER_EX_MELODY ? buf[16] : 0u;
     }
 }
 static void tr_save_persisted(void)
@@ -459,6 +492,7 @@ static void tr_save_persisted(void)
     buf[13] = (uint8_t)(tr_cfg.custom_ch_mask & 0xFFu);
     buf[14] = (uint8_t)((tr_cfg.custom_ch_mask >> 8) & 0xFFu);
     buf[15] = (uint8_t)(tr_cfg.custom_dg_mask & 0xFFu);
+    buf[16] = (uint8_t)tr_cfg.answer_mode;
     blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
         st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
@@ -561,6 +595,9 @@ static void tr_switch_exercise(int32_t dir)
     tr_cfg.ex = (trainer_exercise_t)ex;
     tr_cfg.level = 0;
     tr_editing = 0;
+    tr_choose_idx = 0;
+    if (tr_cfg.ex == TRAINER_EX_MELODY)
+        tr_cfg.answer_mode = TR_ANSWER_PLAYED;              /* spec 3.3: MELODY is Suonando-only */
     tr_restart_session();                               /* a new exercise starts a new session (spec 3.5's
                                                           * summary is per exercise run, not mixed across them) */
 }
@@ -643,6 +680,19 @@ static void tr_melody_poll(void)
             tr_schedule_play(&tr_sess.current, TR_FB_VEL[tr_cfg.fb_vel]);
     }
 }
+/* Scegliendo (spec 3.3): instead of playing the answer, EN_K4/B_FX (trainer_input) scroll and pick
+ * among tr_enum_items()'s list for the current exercise/level and submit the highlighted one.
+ * Never called for MELODY (trainer_input only calls this when tr_cfg.answer_mode is
+ * TR_ANSWER_CHOSEN, which tr_switch_exercise forces back to Suonando for MELODY). */
+static void tr_choose_poll(uint32_t item_id)
+{
+    trainer_eval_t r = trainer_session_answer_chosen(&tr_sess, item_id, fm1_ms);
+    trainer_stats_record(&tr_stats, tr_sess.current.item_id, r == TRAINER_CORRECT);
+    trainer_stats_rating_update(&tr_stats, tr_cfg.ex, tr_cfg.level, r == TRAINER_CORRECT);
+    tr_feedback_t0 = fm1_ms;
+    if (r != TRAINER_CORRECT)
+        tr_schedule_play(&tr_sess.current, TR_FB_VEL[tr_cfg.fb_vel]);
+}
 /* ---------------------------------------------------------------- key lights --- */
 /* Copych-inspired visual aid: ui_leds() (ui_input.c) calls trainer_led_mask() instead of its usual
  * scale/grid/arp picture while ui.trainer is up, which would be meaningless over this overlay.
@@ -708,6 +758,15 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
             tr_reset_armed_t0 = fm1_ms;
         }
     }
+    if (tr_cfg.ex != TRAINER_EX_MELODY && (pressed >> panel.btn[B_GLO]) & 1u) {   /* spec 3.3: Suonando
+                                                                                    * <-> Scegliendo */
+        uint32_t len;
+        tr_cfg.answer_mode = tr_cfg.answer_mode == TR_ANSWER_CHOSEN ? TR_ANSWER_PLAYED : TR_ANSWER_CHOSEN;
+        tr_choose_idx = 0;
+        len = tr_copy_str(tr_set_shown_buf, tr_cfg.answer_mode == TR_ANSWER_CHOSEN ? "MODE: CHOSEN" : "MODE: PLAYED");
+        tr_set_shown_buf[len] = 0;
+        tr_set_shown_t0 = fm1_ms;
+    }
     { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
                                                           * it: flash the value briefly, draw_trainer) */
       if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
@@ -772,8 +831,18 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
         tr_sched_poll();
         if (tr_cfg.ex == TRAINER_EX_MELODY)
             tr_melody_poll();
-        else
+        else if (tr_cfg.answer_mode == TR_ANSWER_PLAYED)
             tr_answer_poll();
+    }
+    if (!done && !tr_playing && tr_cfg.ex != TRAINER_EX_MELODY && tr_cfg.answer_mode == TR_ANSWER_CHOSEN) {
+        uint32_t ids[TR_ENUM_MAX], n = tr_enum_items(tr_cfg.ex, tr_cfg.level, ids);
+        if (n) {
+            int32_t s = panel_enc(EN_K4);
+            if (tr_choose_idx >= n) tr_choose_idx = 0;
+            if (s) tr_choose_idx = (uint32_t)(((int32_t)tr_choose_idx + s + (int32_t)n) % (int32_t)n);
+            if (tr_sess.state == TRAINER_SESSION_ASKING && (pressed >> panel.btn[B_FX]) & 1u)
+                tr_choose_poll(ids[tr_choose_idx]);
+        }
     }
     if ((pressed >> panel.btn[B_PLAY]) & 1u) {
         if (done) {
@@ -840,6 +909,20 @@ static const char *tr_item_name(uint32_t id, char *buf)
         return buf;
     }
 }
+/* Scegliendo (spec 3.3): tr_item_name() ignores an interval's direction (it only serves the DONE
+ * summary's single "most missed" item, same name either way) but the choosing list needs to tell
+ * its (semitones, dir) entries apart, so this appends the direction for TRAINER_EX_INTERVAL only. */
+static const char *tr_choose_item_label(trainer_exercise_t ex, uint32_t id, char *buf)
+{
+    if (ex == TRAINER_EX_INTERVAL) {
+        static const tr_str_id_t DIR_STR[3] = {TR_S_DIR_UP, TR_S_DIR_DOWN, TR_S_DIR_TOGETHER};
+        uint32_t len = tr_copy_str(buf, trainer_interval_name((id >> 4) & 0xFFu));
+        len += tr_copy_str(buf + len, tr_str(DIR_STR[id & 0xFu]));
+        buf[len] = 0;
+        return buf;
+    }
+    return tr_item_name(id, buf);
+}
 static void draw_trainer(void)
 {
     char buf[32];
@@ -900,6 +983,15 @@ static void draw_trainer(void)
         int ok = tr_sess.last_result == TRAINER_CORRECT;
         draw_text_box(0, 84, 240, &AF_L, tr_str(ok ? TR_S_CORRECT : TR_S_WRONG), ok ? T_OK : T_WARN, 1);
         draw_text_box(0, 126, 240, &AF_M, tr_answer_name(&tr_sess.current, buf), T_THEME, 1);
+    } else if (!tr_playing && tr_cfg.ex != TRAINER_EX_MELODY && tr_cfg.answer_mode == TR_ANSWER_CHOSEN) {
+        uint32_t ids[TR_ENUM_MAX], n = tr_enum_items(tr_cfg.ex, tr_cfg.level, ids);
+        draw_text_box(0, 100, 240, &AF_M, tr_str(TR_S_CHOOSE), T_TEXT, 1);
+        if (n) {
+            char lbuf[24];
+            if (tr_choose_idx >= n) tr_choose_idx = 0;
+            draw_text_box(0, 136, 240, &AF_M, tr_choose_item_label(tr_cfg.ex, ids[tr_choose_idx], lbuf), T_THEME, 1);
+        }
+        draw_text_box(0, 172, 240, &AF_S, tr_str(TR_S_CHOOSE_FOOTER), T_DIM, 1);
     } else {
         draw_text_box(0, 100, 240, &AF_M, tr_str(tr_playing ? TR_S_LISTENING : TR_S_YOUR_ANSWER), T_TEXT, 1);
         if (!tr_playing) {

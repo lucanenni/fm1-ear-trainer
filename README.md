@@ -33,7 +33,10 @@ turned. **SAVE** resets the per-exercise statistics, with a confirmation: press 
 exercise's predefined levels, one more holds a **custom** set of items: **EDIT** opens it (jumping
 there if needed) and shows one item at a time, **KNOB 4** scrolls between them, and **FX** toggles
 the current one on/off (at least one always stays on); **EDIT** again goes back to playing. Answer
-by playing the note(s) on the keybed. Once a fixed-length session ends, its summary
+by playing the note(s) on the keybed ("Suonando") or, for interval/chord/degree, press **GLO** to
+switch to "Scegliendo": **KNOB 4** scrolls the current level's possible answers and **FX** submits
+the highlighted one (melody always stays Suonando — there's nothing to pick from a list for a
+sequence of notes). Once a fixed-length session ends, its summary
 (score, average response time, most-missed item) stays on screen until **PLAY** starts a new one.
 The screen also shows a per-exercise Elo-like skill rating, and the keybed lights up to follow the
 question as it plays and, once you've answered, to show the correct key(s).
@@ -60,10 +63,11 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   ones), adjustable sound settings (timbre, tempo, feedback volume, all persisted), and a
   selectable English/Italian display language (spec 3.8), English by default.
 - **Beyond Phase 4 — finishing the spec's remaining items** (still software-only, Phase 3
-  unaffected): a reset-statistics gesture (spec 3.5 — hold **SAVE** twice to confirm) and a custom
-  level per exercise (3.5 — **EDIT**/**KNOB 4**/**FX**) are done; "Scegliendo" answer mode (3.3),
-  selectable note names (3.8), and the three post-MVP exercises (harmonic progressions, scale/mode
-  recognition, pitch reference — 3.2) are in progress.
+  unaffected): a reset-statistics gesture (spec 3.5 — hold **SAVE** twice to confirm), a custom
+  level per exercise (3.5 — **EDIT**/**KNOB 4**/**FX**), and a "Scegliendo" answer mode (3.3 —
+  **GLO**/**KNOB 4**/**FX**, interval/chord/degree only) are done; selectable note names (3.8) and
+  the three post-MVP exercises (harmonic progressions, scale/mode recognition, pitch reference —
+  3.2) are in progress.
 
 ## Building it yourself
 
