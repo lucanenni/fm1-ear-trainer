@@ -24,23 +24,26 @@ wired in, runs entirely client-side via WebAssembly:
 Click "Switch on", hold **ENV** for about a second to enter the Trainer (hold it again to exit,
 from anywhere). Controls once inside: **PLAY** replays the question, **REC** plays/reveals the
 correct answer, **OCT-/OCT+** change the level, the **SELECT** encoder switches exercise
-(interval / chord / degree / melody), the **ALGORITHM** encoder sets the session length (10/20/50/
-infinite), the **PRESETS** encoder picks the timbre (electric piano / organ / piano / pad), **KNOB
-1** sets the tempo, **KNOB 2** the feedback-replay volume (separate from the question's own, fixed
-volume), and **KNOB 3** the display language (English / Italian) — each flashed on screen as it's
-turned. **SAVE** resets the per-exercise statistics, with a confirmation: press it once to arm
-("RESET STATS? PRESS SAVE AGAIN"), then again within a few seconds to actually reset. Past each
-exercise's predefined levels, one more holds a **custom** set of items: **EDIT** opens it (jumping
-there if needed) and shows one item at a time, **KNOB 4** scrolls between them, and **FX** toggles
-the current one on/off (at least one always stays on); **EDIT** again goes back to playing. Answer
-by playing the note(s) on the keybed ("Suonando") or, for interval/chord/degree, press **GLO** to
-switch to "Scegliendo": **KNOB 4** scrolls the current level's possible answers and **FX** submits
-the highlighted one (melody always stays Suonando — there's nothing to pick from a list for a
-sequence of notes). **SCL** switches the absolute note names shown in feedback (a chord's root, an
-interval's or degree's reference note) between letters (C D E…) and solfège (Do Re Mi…). Once a fixed-length session ends, its summary
-(score, average response time, most-missed item) stays on screen until **PLAY** starts a new one.
-The screen also shows a per-exercise Elo-like skill rating, and the keybed lights up to follow the
-question as it plays and, once you've answered, to show the correct key(s).
+(interval / chord / degree / melody / progression / scale / pitch), the **ALGORITHM** encoder sets
+the session length (10/20/50/infinite), the **PRESETS** encoder picks the timbre (electric piano /
+organ / piano / pad), **KNOB 1** sets the tempo, **KNOB 2** the feedback-replay volume (separate
+from the question's own, fixed volume), and **KNOB 3** the display language (English / Italian) —
+each flashed on screen as it's turned. **SAVE** resets the per-exercise statistics, with a
+confirmation: press it once to arm ("RESET STATS? PRESS SAVE AGAIN"), then again within a few
+seconds to actually reset. Past each exercise's predefined levels, one more holds a **custom** set
+of items: **EDIT** opens it (jumping there if needed) and shows one item at a time, **KNOB 4**
+scrolls between them, and **FX** toggles the current one on/off (at least one always stays on);
+**EDIT** again goes back to playing. Answer by playing the note(s) on the keybed ("Suonando") or,
+for interval/chord/degree/pitch, press **GLO** to switch to "Scegliendo": **KNOB 4** scrolls the
+current level's possible answers and **FX** submits the highlighted one (melody always stays
+Suonando — there's nothing to pick from a list for a sequence of notes; progression and scale
+always stay Scegliendo — there's no single keybed "answer" for naming a whole progression or
+mode). **SCL** switches the absolute note names shown in feedback (a chord's root, an interval's
+or degree's reference note, or the pitch exercise's reference note) between letters (C D E…) and
+solfège (Do Re Mi…). Once a fixed-length session ends, its summary (score, average response time,
+most-missed item) stays on screen until **PLAY** starts a new one. The screen also shows a
+per-exercise Elo-like skill rating, and the keybed lights up to follow the question as it plays
+and, once you've answered, to show the correct key(s).
 
 This demo build (`felucca/build/emu/`) is compiled from the `main` branch; the live page may lag
 behind the latest commit until it's rebuilt and redeployed to the `gh-pages` branch.
@@ -64,11 +67,12 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   ones), adjustable sound settings (timbre, tempo, feedback volume, all persisted), and a
   selectable English/Italian display language (spec 3.8), English by default.
 - **Beyond Phase 4 — finishing the spec's remaining items** (still software-only, Phase 3
-  unaffected): a reset-statistics gesture (spec 3.5 — hold **SAVE** twice to confirm), a custom
-  level per exercise (3.5 — **EDIT**/**KNOB 4**/**FX**), a "Scegliendo" answer mode (3.3 —
-  **GLO**/**KNOB 4**/**FX**, interval/chord/degree only), and selectable note names (3.8 —
-  **SCL**, letters or solfège) are done; the three post-MVP exercises (harmonic progressions,
-  scale/mode recognition, pitch reference — 3.2) are in progress.
+  unaffected): a reset-statistics gesture (spec 3.5 —
+  hold **SAVE** twice to confirm), a custom level per exercise (3.5 — **EDIT**/**KNOB 4**/**FX**),
+  a "Scegliendo" answer mode (3.3 — **GLO**/**KNOB 4**/**FX**, interval/chord/degree/pitch only),
+  selectable note names (3.8 — **SCL**, letters or solfège), and the three post-MVP exercises (3.2
+  — harmonic progression recognition, scale/mode recognition, and a pitch reference exercise that
+  supports both Suonando and Scegliendo) are all done.
 
 ## Building it yourself
 

@@ -7,6 +7,9 @@
 #include "../trainer_chord.h"
 #include "../trainer_degree.h"
 #include "../trainer_melody.h"
+#include "../trainer_progression.h"
+#include "../trainer_scale.h"
+#include "../trainer_pitch.h"
 #include "../trainer_question.h"
 #include "../trainer_session.h"
 #include "../trainer_stats.h"
@@ -304,6 +307,95 @@ static void test_melody_generate_and_evaluate(void)
     CHECK(trainer_evaluate_played(&q, played, 2, false) == TRAINER_WRONG);
 }
 
+static void test_progression_generate(void)
+{
+    trainer_progression_config_t cfg;
+    trainer_rng_t rng;
+    trainer_question_t q;
+    int i;
+
+    CHECK(strcmp(trainer_progression_name(TRAINER_PROG_I_IV_V_I), "I-IV-V-I") == 0);
+    CHECK(strcmp(trainer_progression_name((trainer_progression_t)99), "?") == 0);
+
+    cfg.progression_mask = TRAINER_PROGRESSION_BIT(TRAINER_PROG_II_V_I);
+    cfg.root_min = cfg.root_max = 60;
+    trainer_rng_seed(&rng, 3);
+    for (i = 0; i < 10; i++) {
+        CHECK(trainer_progression_generate(&cfg, &rng, &q));
+        CHECK(q.type == TRAINER_EX_PROGRESSION);
+        CHECK(q.answer.progression.progression == TRAINER_PROG_II_V_I);
+        CHECK(q.answer.progression.root_note == 60);
+        CHECK(q.item_id == TRAINER_PROGRESSION_ITEM_ID(TRAINER_PROG_II_V_I));
+        CHECK(q.event_count == 9);                  /* ii-V-I: 3 triads x 3 notes */
+        /* ii (D minor: D F A), stacked on degree 1 (0-indexed) from C */
+        CHECK(q.events[0].note == 62 && q.events[1].note == 65 && q.events[2].note == 69);
+    }
+
+    /* trainer_evaluate_chosen (the only answer mode this exercise supports) grades by item_id */
+    CHECK(trainer_evaluate_chosen(&q, TRAINER_PROGRESSION_ITEM_ID(TRAINER_PROG_II_V_I)) == TRAINER_CORRECT);
+    CHECK(trainer_evaluate_chosen(&q, TRAINER_PROGRESSION_ITEM_ID(TRAINER_PROG_I_IV_V_I)) == TRAINER_WRONG);
+
+    cfg.progression_mask = 0;
+    CHECK(!trainer_progression_generate(&cfg, &rng, &q));
+}
+
+static void test_scale_generate(void)
+{
+    trainer_scale_config_t cfg;
+    trainer_rng_t rng;
+    trainer_question_t q;
+    int i;
+
+    CHECK(strcmp(trainer_scale_mode_name(TRAINER_MODE_DORIAN), "Dorian") == 0);
+    CHECK(strcmp(trainer_scale_mode_name((trainer_scale_mode_t)99), "?") == 0);
+
+    cfg.mode_mask = TRAINER_MODE_BIT(TRAINER_MODE_DORIAN);
+    cfg.root_min = cfg.root_max = 60;
+    trainer_rng_seed(&rng, 5);
+    for (i = 0; i < 10; i++) {
+        CHECK(trainer_scale_generate(&cfg, &rng, &q));
+        CHECK(q.type == TRAINER_EX_SCALE);
+        CHECK(q.answer.scale.mode == TRAINER_MODE_DORIAN);
+        CHECK(q.answer.scale.root_note == 60);
+        CHECK(q.item_id == TRAINER_SCALE_ITEM_ID(TRAINER_MODE_DORIAN));
+        CHECK(q.event_count == 8);
+        CHECK(q.events[0].note == 60);
+        CHECK(q.events[2].note == 63);                /* Dorian's minor 3rd: 3 semitones above the tonic */
+        CHECK(q.events[7].note == 72);                 /* the octave */
+    }
+
+    cfg.mode_mask = 0;
+    CHECK(!trainer_scale_generate(&cfg, &rng, &q));
+}
+
+static void test_pitch_generate_and_evaluate(void)
+{
+    trainer_pitch_config_t cfg;
+    trainer_rng_t rng;
+    trainer_question_t q;
+    int8_t played[1];
+    int i;
+
+    cfg.pitch_mask = 1u << 9;                       /* A only */
+    trainer_rng_seed(&rng, 11);
+    for (i = 0; i < 10; i++) {
+        CHECK(trainer_pitch_generate(&cfg, &rng, &q));
+        CHECK(q.type == TRAINER_EX_PITCH);
+        CHECK(q.event_count == 0);                  /* nothing to play: the name alone is the prompt */
+        CHECK(q.item_id == TRAINER_PITCH_ITEM_ID(9));
+    }
+
+    played[0] = q.answer.pitch.note;
+    CHECK(trainer_evaluate_played(&q, played, 1, true) == TRAINER_CORRECT);
+    played[0] = (int8_t)(q.answer.pitch.note + 12);  /* any octave accepted */
+    CHECK(trainer_evaluate_played(&q, played, 1, true) == TRAINER_CORRECT);
+    played[0] = (int8_t)(q.answer.pitch.note + 1);
+    CHECK(trainer_evaluate_played(&q, played, 1, true) == TRAINER_WRONG);
+
+    cfg.pitch_mask = 0;
+    CHECK(!trainer_pitch_generate(&cfg, &rng, &q));
+}
+
 static void test_session_fixed(void)
 {
     trainer_session_t s;
@@ -483,6 +575,9 @@ int main(void)
     test_degree_generate_and_evaluate();
     test_degree_chromatic();
     test_melody_generate_and_evaluate();
+    test_progression_generate();
+    test_scale_generate();
+    test_pitch_generate_and_evaluate();
     test_session_fixed();
     test_session_infinite();
     test_stats_weight_and_pick();

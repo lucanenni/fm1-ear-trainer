@@ -7,12 +7,16 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* The three MVP exercise types (spec sec. 3.1). */
+/* The three MVP exercise types (spec sec. 3.1) plus the post-MVP ones (spec sec. 3.2): melodic
+ * dictation, harmonic progressions, scale/mode recognition and pitch reference. */
 typedef enum {
     TRAINER_EX_INTERVAL = 0,
     TRAINER_EX_CHORD,
     TRAINER_EX_DEGREE,
     TRAINER_EX_MELODY,
+    TRAINER_EX_PROGRESSION,
+    TRAINER_EX_SCALE,
+    TRAINER_EX_PITCH,
     TRAINER_EX_COUNT
 } trainer_exercise_t;
 
@@ -68,6 +72,18 @@ typedef struct {
             uint8_t degree_idx[4];  /* 0..6 (major scale degree - 1), in playing order */
             int8_t root_note;       /* the tonic cue heard before the sequence */
         } melody;
+        struct {
+            uint8_t progression;   /* trainer_progression_t (trainer_progression.h) */
+            int8_t root_note;      /* the key's tonic */
+        } progression;
+        struct {
+            uint8_t mode;           /* trainer_scale_mode_t (trainer_scale.h) */
+            int8_t root_note;       /* the tonic the scale is played from */
+        } scale;
+        struct {
+            int8_t note;           /* the reference pitch (trainer_pitch.h): what a "suonando"
+                                    * answer must match (any octave, like degree/interval) */
+        } pitch;
     } answer;
 } trainer_question_t;
 

@@ -9,9 +9,11 @@
 #include "trainer_types.h"
 #include "trainer_rng.h"
 
-/* Max distinct item_ids tracked: interval (24 semitones x 3 resolved directions = 72) + chord (11
- * qualities x 3 voicings = 33) + degree (2 scale types x 7 degrees = 14) = 119, rounded up. */
-#define TRAINER_STATS_MAX_ITEMS 128
+/* Max distinct item_ids tracked, all exercises sharing one table: interval (24 semitones x 3
+ * resolved directions = 72) + chord (11 qualities x 3 voicings = 33) + degree (major + minor +
+ * chromatic = 7+7+12 = 26) + melody (4 coarse note-count buckets) + progression (~5) + scale (~7)
+ * + pitch reference (12 pitch classes) = ~160, rounded up with headroom. */
+#define TRAINER_STATS_MAX_ITEMS 192
 
 typedef struct { uint32_t item_id, attempts, correct; } trainer_item_stat_t;
 

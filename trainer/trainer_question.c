@@ -79,6 +79,16 @@ static trainer_eval_t eval_melody(const trainer_question_t *q, const int8_t *not
     return TRAINER_CORRECT;
 }
 
+static trainer_eval_t eval_pitch(const trainer_question_t *q, const int8_t *notes, uint8_t n,
+                                  bool accept_any_octave)
+{
+    if (n != 1)
+        return TRAINER_WRONG;
+    if (accept_any_octave)
+        return pitch_class(notes[0]) == pitch_class(q->answer.pitch.note) ? TRAINER_CORRECT : TRAINER_WRONG;
+    return notes[0] == q->answer.pitch.note ? TRAINER_CORRECT : TRAINER_WRONG;
+}
+
 trainer_eval_t trainer_evaluate_played(const trainer_question_t *q, const int8_t *notes,
                                         uint8_t n, bool accept_any_octave)
 {
@@ -91,7 +101,9 @@ trainer_eval_t trainer_evaluate_played(const trainer_question_t *q, const int8_t
         return eval_degree(q, notes, n);
     case TRAINER_EX_MELODY:
         return eval_melody(q, notes, n);
-    default:
+    case TRAINER_EX_PITCH:
+        return eval_pitch(q, notes, n, accept_any_octave);
+    default:                                      /* PROGRESSION, SCALE: Scegliendo-only, no Suonando eval */
         return TRAINER_WRONG;
     }
 }
