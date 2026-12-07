@@ -40,10 +40,14 @@ Suonando — there's nothing to pick from a list for a sequence of notes; progre
 always stay Scegliendo — there's no single keybed "answer" for naming a whole progression or
 mode). **SCL** switches the absolute note names shown in feedback (a chord's root, an interval's
 or degree's reference note, or the pitch exercise's reference note) between letters (C D E…) and
-solfège (Do Re Mi…). Once a fixed-length session ends, its summary (score, average response time,
-most-missed item) stays on screen until **PLAY** starts a new one. The screen also shows a
-per-exercise Elo-like skill rating, and the keybed lights up to follow the question as it plays
-and, once you've answered, to show the correct key(s).
+solfège (Do Re Mi…). Intervals have a fourth, extended level with compound intervals up to the
+15th (two octaves), on top of the three within-an-octave ones. **ARP** switches how a question
+moves on once answered: automatically after a short fixed pause (the default), or manually — **FX**
+then advances from the feedback screen to the next question whenever you're ready. Once a
+fixed-length session ends, its summary (score, average response time, most-missed item) stays on
+screen until **PLAY** starts a new one. The screen also shows a per-exercise Elo-like skill rating,
+and the keybed lights up to follow the question as it plays and, once you've answered, to show the
+correct key(s).
 
 This demo build (`felucca/build/emu/`) is compiled from the `main` branch; the live page may lag
 behind the latest commit until it's rebuilt and redeployed to the `gh-pages` branch.
@@ -70,9 +74,11 @@ behind the latest commit until it's rebuilt and redeployed to the `gh-pages` bra
   unaffected): a reset-statistics gesture (spec 3.5 —
   hold **SAVE** twice to confirm), a custom level per exercise (3.5 — **EDIT**/**KNOB 4**/**FX**),
   a "Scegliendo" answer mode (3.3 — **GLO**/**KNOB 4**/**FX**, interval/chord/degree/pitch only),
-  selectable note names (3.8 — **SCL**, letters or solfège), and the three post-MVP exercises (3.2
-  — harmonic progression recognition, scale/mode recognition, and a pitch reference exercise that
-  supports both Suonando and Scegliendo) are all done.
+  selectable note names (3.8 — **SCL**, letters or solfège), the three post-MVP exercises (3.2 —
+  harmonic progression recognition, scale/mode recognition, and a pitch reference exercise that
+  supports both Suonando and Scegliendo), an extended interval level up to the 15th (3.1.1's
+  optional compound intervals), and a configurable auto/manual question advance (3.4 step 5 —
+  **ARP** to switch, **FX** to advance in manual mode) are all done.
 
 ## Building it yourself
 

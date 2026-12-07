@@ -42,8 +42,13 @@ static int st_load(uint32_t obj, void *dst, uint32_t max);
 static const uint8_t TR_IV_L1[] = {4, 7, 12};                        /* M3, P5, P8 */
 static const uint8_t TR_IV_L2[] = {4, 5, 7, 9, 12};                  /* + P4, M6 */
 static const uint8_t TR_IV_L3[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};   /* every interval in an octave */
+static const uint8_t TR_IV_L4[] = {                                  /* spec 3.1.1: "optionally up to the
+                                                                       * 15th" - every interval in two octaves */
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+};
 static const struct { const uint8_t *semitones; uint8_t n; } TR_IV_LEVEL[] = {
     {TR_IV_L1, (uint8_t)NELEM(TR_IV_L1)}, {TR_IV_L2, (uint8_t)NELEM(TR_IV_L2)}, {TR_IV_L3, (uint8_t)NELEM(TR_IV_L3)},
+    {TR_IV_L4, (uint8_t)NELEM(TR_IV_L4)},
 };
 
 static const uint8_t TR_CH_L1[] = {TRAINER_CHORD_MAJOR, TRAINER_CHORD_MINOR};
@@ -123,8 +128,8 @@ static struct {
     uint32_t lang;                               /* trainer_lang_t; 0 = TR_LANG_EN (defined further
                                                   * down, after this struct: the field just needs
                                                   * to be wide enough) */
-    uint32_t custom_iv_mask;   /* bit (semitone - 1), semitone 1..12: the custom level's (spec 3.5)
-                                * enabled intervals */
+    uint32_t custom_iv_mask;   /* bit (semitone - 1), semitone 1..24 (spec 3.1.1's "up to the 15th"):
+                                * the custom level's (spec 3.5) enabled intervals */
     uint32_t custom_ch_mask;   /* TRAINER_CHORD_QUALITY_BIT(...) OR'd together */
     uint32_t custom_dg_mask;   /* TRAINER_SCALE_BIT(...) OR'd together */
     uint32_t answer_mode;      /* tr_answer_mode_t (spec 3.3): 0 = Suonando, 1 = Scegliendo. Never
@@ -135,23 +140,26 @@ static struct {
     uint32_t custom_prog_mask; /* TRAINER_PROGRESSION_BIT(...) OR'd together */
     uint32_t custom_scale_mask; /* TRAINER_MODE_BIT(...) OR'd together */
     uint32_t custom_pitch_mask; /* bit = pitch class 0..11 */
-} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint32_t advance_mode;     /* tr_advance_mode_t (spec 3.4 step 5): 0 = auto (fixed pause), 1 =
+                                * manual (FX advances FEEDBACK to the next question) */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 typedef enum { TR_ANSWER_PLAYED = 0, TR_ANSWER_CHOSEN } tr_answer_mode_t;
 typedef enum { TR_NOTES_LETTERS = 0, TR_NOTES_SOLFEGE } tr_note_names_t;
+typedef enum { TR_ADVANCE_AUTO = 0, TR_ADVANCE_MANUAL } tr_advance_mode_t;
 
 /* ----------------------------------------------------------- generation --- */
 /* The item_ids the current level (predefined or custom) allows for ex, for tr_generate_* below to
  * weight-pick among (spec 3.5) and for "Scegliendo" (spec 3.3, tr_choose_poll) to list and grade
- * against: both need exactly the same enumeration, so it lives in one place. 36 is the largest any
- * exercise ever needs (interval's custom level: up to 12 semitones x 3 directions). */
-#define TR_ENUM_MAX 36u
+ * against: both need exactly the same enumeration, so it lives in one place. 72 is the largest any
+ * exercise ever needs (interval's custom level, up to the 15th: 24 semitones x 3 directions). */
+#define TR_ENUM_MAX 72u
 static uint32_t tr_enum_items(trainer_exercise_t ex, uint32_t level, uint32_t *ids)
 {
     uint32_t n = 0, i, d, s;
     switch (ex) {
     case TRAINER_EX_INTERVAL:
         if (tr_level_is_custom(ex, level)) {
-            for (i = 1; i <= 12u; i++)
+            for (i = 1; i <= TRAINER_INTERVAL_MAX_SEMITONES; i++)
                 if (tr_cfg.custom_iv_mask & (1u << (i - 1u)))
                     for (d = 0; d < 3u; d++)
                         ids[n++] = TRAINER_INTERVAL_ITEM_ID(i, d);
@@ -356,6 +364,7 @@ typedef enum {
     TR_S_RESET_CONFIRM, TR_S_RESET_DONE,
     TR_S_CUSTOM, TR_S_CUSTOM_SHORT, TR_S_ON, TR_S_OFF, TR_S_EDIT_FOOTER,
     TR_S_CHOOSE, TR_S_CHOOSE_FOOTER, TR_S_CHOOSE_FOOTER_LOCKED, TR_S_DIR_UP, TR_S_DIR_DOWN, TR_S_DIR_TOGETHER,
+    TR_S_FEEDBACK_FOOTER_MANUAL,
     TR_S_COUNT
 } tr_str_id_t;
 static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
@@ -365,12 +374,14 @@ static const char *const TR_STR[TR_LANG_COUNT][TR_S_COUNT] = {
         "RESET STATS? PRESS SAVE AGAIN", "STATS RESET",
         "CUSTOM LEVEL", "CUSTOM", "ON", "OFF", "KNOB4=ITEM  FX=TOGGLE  EDIT=DONE",
         "CHOOSE:", "KNOB4=ITEM  FX=SELECT  GLO=SUONANDO", "KNOB4=ITEM  FX=SELECT", " UP", " DOWN", " TOGETHER",
+        "FX=NEXT  REC=ANSWER  HOME=EXIT",
     }, {
         "SESSIONE FINITA", "GIUSTO", "SBAGLIATO", "ASCOLTA...", "RISPOSTA",
         "PLAY=NUOVA SESSIONE  HOME=ESCI", "PLAY=RIPETI  REC=RISPOSTA  HOME=ESCI", "ERRORE ", "MEDIA ", "GRADO ", "GR ", "LUNGH:", "INF",
         "AZZERARE STATISTICHE? PREMI SAVE", "STATISTICHE AZZERATE",
         "LIVELLO PERSONALIZZATO", "PERSONAL.", "ON", "OFF", "MANOPOLA4=VOCE  FX=ATTIVA/DISATTIVA  EDIT=FINE",
         "SCEGLI:", "MANOPOLA4=VOCE  FX=SCEGLI  GLO=SUONANDO", "MANOPOLA4=VOCE  FX=SCEGLI", " SU", " GIU", " INSIEME",
+        "FX=AVANTI  REC=RISPOSTA  HOME=ESCI",
     },
 };
 
@@ -573,10 +584,11 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_HDR 22u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
-                                        * (11) + custom_iv_mask(2) + custom_ch_mask(2) + custom_dg_mask(1)
-                                        * + answer_mode(1) + note_names(1) + custom_prog_mask(1)
-                                        * + custom_scale_mask(1) + custom_pitch_mask(2) */
+#define TR_PERSIST_HDR 24u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
+                                        * (11) + custom_iv_mask(3, up to 24 semitones) + custom_ch_mask(2)
+                                        * + custom_dg_mask(1) + answer_mode(1) + note_names(1)
+                                        * + custom_prog_mask(1) + custom_scale_mask(1) + custom_pitch_mask(2)
+                                        * + advance_mode(1) */
 #define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
@@ -597,19 +609,20 @@ static void tr_load_persisted(void)
         tr_cfg.tempo = buf[8] < NELEM(TR_TEMPO_MS) ? buf[8] : 2u;
         tr_cfg.fb_vel = buf[9] < NELEM(TR_FB_VEL) ? buf[9] : 2u;
         tr_cfg.lang = buf[10] < (uint32_t)TR_LANG_COUNT ? buf[10] : TR_LANG_EN;
-        tr_cfg.custom_iv_mask = (uint32_t)buf[11] | ((uint32_t)buf[12] << 8);
-        tr_cfg.custom_ch_mask = (uint32_t)buf[13] | ((uint32_t)buf[14] << 8);
-        tr_cfg.custom_dg_mask = buf[15];
+        tr_cfg.custom_iv_mask = (uint32_t)buf[11] | ((uint32_t)buf[12] << 8) | ((uint32_t)buf[13] << 16);
+        tr_cfg.custom_ch_mask = (uint32_t)buf[14] | ((uint32_t)buf[15] << 8);
+        tr_cfg.custom_dg_mask = buf[16];
         if (tr_cfg.ex == TRAINER_EX_MELODY)
             tr_cfg.answer_mode = TR_ANSWER_PLAYED;
         else if (tr_cfg.ex == TRAINER_EX_PROGRESSION || tr_cfg.ex == TRAINER_EX_SCALE)
             tr_cfg.answer_mode = TR_ANSWER_CHOSEN;
         else
-            tr_cfg.answer_mode = buf[16] <= (uint8_t)TR_ANSWER_CHOSEN ? buf[16] : 0u;
-        tr_cfg.note_names = buf[17] <= (uint8_t)TR_NOTES_SOLFEGE ? buf[17] : 0u;
-        tr_cfg.custom_prog_mask = buf[18];
-        tr_cfg.custom_scale_mask = buf[19];
-        tr_cfg.custom_pitch_mask = (uint32_t)buf[20] | ((uint32_t)buf[21] << 8);
+            tr_cfg.answer_mode = buf[17] <= (uint8_t)TR_ANSWER_CHOSEN ? buf[17] : 0u;
+        tr_cfg.note_names = buf[18] <= (uint8_t)TR_NOTES_SOLFEGE ? buf[18] : 0u;
+        tr_cfg.custom_prog_mask = buf[19];
+        tr_cfg.custom_scale_mask = buf[20];
+        tr_cfg.custom_pitch_mask = (uint32_t)buf[21] | ((uint32_t)buf[22] << 8);
+        tr_cfg.advance_mode = buf[23] <= (uint8_t)TR_ADVANCE_MANUAL ? buf[23] : 0u;
     }
 }
 static void tr_save_persisted(void)
@@ -628,15 +641,17 @@ static void tr_save_persisted(void)
     buf[10] = (uint8_t)tr_cfg.lang;
     buf[11] = (uint8_t)(tr_cfg.custom_iv_mask & 0xFFu);
     buf[12] = (uint8_t)((tr_cfg.custom_iv_mask >> 8) & 0xFFu);
-    buf[13] = (uint8_t)(tr_cfg.custom_ch_mask & 0xFFu);
-    buf[14] = (uint8_t)((tr_cfg.custom_ch_mask >> 8) & 0xFFu);
-    buf[15] = (uint8_t)(tr_cfg.custom_dg_mask & 0xFFu);
-    buf[16] = (uint8_t)tr_cfg.answer_mode;
-    buf[17] = (uint8_t)tr_cfg.note_names;
-    buf[18] = (uint8_t)(tr_cfg.custom_prog_mask & 0xFFu);
-    buf[19] = (uint8_t)(tr_cfg.custom_scale_mask & 0xFFu);
-    buf[20] = (uint8_t)(tr_cfg.custom_pitch_mask & 0xFFu);
-    buf[21] = (uint8_t)((tr_cfg.custom_pitch_mask >> 8) & 0xFFu);
+    buf[13] = (uint8_t)((tr_cfg.custom_iv_mask >> 16) & 0xFFu);
+    buf[14] = (uint8_t)(tr_cfg.custom_ch_mask & 0xFFu);
+    buf[15] = (uint8_t)((tr_cfg.custom_ch_mask >> 8) & 0xFFu);
+    buf[16] = (uint8_t)(tr_cfg.custom_dg_mask & 0xFFu);
+    buf[17] = (uint8_t)tr_cfg.answer_mode;
+    buf[18] = (uint8_t)tr_cfg.note_names;
+    buf[19] = (uint8_t)(tr_cfg.custom_prog_mask & 0xFFu);
+    buf[20] = (uint8_t)(tr_cfg.custom_scale_mask & 0xFFu);
+    buf[21] = (uint8_t)(tr_cfg.custom_pitch_mask & 0xFFu);
+    buf[22] = (uint8_t)((tr_cfg.custom_pitch_mask >> 8) & 0xFFu);
+    buf[23] = (uint8_t)tr_cfg.advance_mode;
     blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
         st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
@@ -668,7 +683,7 @@ static uint32_t *tr_custom_mask_ptr(trainer_exercise_t ex)
 static uint32_t tr_custom_universe_count(trainer_exercise_t ex)
 {
     switch (ex) {
-    case TRAINER_EX_INTERVAL:    return 12u;
+    case TRAINER_EX_INTERVAL:    return TRAINER_INTERVAL_MAX_SEMITONES;
     case TRAINER_EX_CHORD:       return (uint32_t)TRAINER_CHORD_QUALITY_COUNT;
     case TRAINER_EX_PROGRESSION: return (uint32_t)TRAINER_PROG_COUNT;
     case TRAINER_EX_SCALE:       return (uint32_t)TRAINER_MODE_COUNT;
@@ -948,6 +963,13 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
         tr_set_shown_buf[len] = 0;
         tr_set_shown_t0 = fm1_ms;
     }
+    if ((pressed >> panel.btn[B_ARP]) & 1u) {           /* spec 3.4 step 5: auto <-> manual advance */
+        uint32_t len;
+        tr_cfg.advance_mode = tr_cfg.advance_mode == TR_ADVANCE_MANUAL ? TR_ADVANCE_AUTO : TR_ADVANCE_MANUAL;
+        len = tr_copy_str(tr_set_shown_buf, tr_cfg.advance_mode == TR_ADVANCE_MANUAL ? "ADVANCE: MANUAL" : "ADVANCE: AUTO");
+        tr_set_shown_buf[len] = 0;
+        tr_set_shown_t0 = fm1_ms;
+    }
     { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
                                                           * it: flash the value briefly, draw_trainer) */
       if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
@@ -1040,8 +1062,14 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
     if ((pressed >> panel.btn[B_OCTDN]) & 1u) tr_level_step(-1);
     if ((pressed >> panel.btn[B_OCTUP]) & 1u) tr_level_step(1);
     { int32_t s = panel_enc(EN_SELECT); if (s) tr_switch_exercise(s); }
-    if (tr_sess.state == TRAINER_SESSION_FEEDBACK && fm1_ms - tr_feedback_t0 >= TR_FEEDBACK_MS)
-        tr_advance();
+    if (tr_sess.state == TRAINER_SESSION_FEEDBACK) {
+        if (tr_cfg.advance_mode == TR_ADVANCE_MANUAL) {
+            if ((pressed >> panel.btn[B_FX]) & 1u)
+                tr_advance();
+        } else if (fm1_ms - tr_feedback_t0 >= TR_FEEDBACK_MS) {
+            tr_advance();
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ draw --- */
@@ -1261,6 +1289,9 @@ static void draw_trainer(void)
     len += tr_fmt_u32(buf + len, tr_sess.asked);
     buf[len] = 0;
     draw_text_box(0, 198, 240, &AF_S, buf, T_MID, 1);
-    draw_text_box(0, 218, 240, &AF_S, tr_str(TR_S_ASKING_FOOTER), T_DIM, 1);
+    draw_text_box(0, 218, 240, &AF_S,
+                  tr_str((tr_sess.state == TRAINER_SESSION_FEEDBACK && tr_cfg.advance_mode == TR_ADVANCE_MANUAL)
+                         ? TR_S_FEEDBACK_FOOTER_MANUAL : TR_S_ASKING_FOOTER),
+                  T_DIM, 1);
     lcd_sync();
 }
