@@ -97,8 +97,11 @@ static struct {
     uint32_t answer_mode;      /* tr_answer_mode_t (spec 3.3): 0 = Suonando, 1 = Scegliendo. Never
                                 * used for MELODY, which stays Suonando-only (tr_switch_exercise
                                 * resets it back to 0 on entering MELODY) */
-} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u, 0u};
+    uint32_t note_names;       /* tr_note_names_t (spec 3.8): 0 = letters (C D E...), 1 = solfège
+                                * (Do Re Mi...), shown next to a feedback answer's absolute note */
+} tr_cfg = {TRAINER_EX_INTERVAL, 0, 0, 2u, 2u, 2u, 0u, 0u, 0u, 0u, 0u, 0u};
 typedef enum { TR_ANSWER_PLAYED = 0, TR_ANSWER_CHOSEN } tr_answer_mode_t;
+typedef enum { TR_NOTES_LETTERS = 0, TR_NOTES_SOLFEGE } tr_note_names_t;
 
 /* ----------------------------------------------------------- generation --- */
 /* The item_ids the current level (predefined or custom) allows for ex, for tr_generate_* below to
@@ -313,6 +316,22 @@ static uint32_t tr_copy_str(char *dst, const char *src)
     return n;
 }
 static const char *tr_str(tr_str_id_t id) { return TR_STR[tr_cfg.lang][id]; }
+/* spec 3.8: "selectable note names" — letters or (fixed-do) solfège, independent of tr_cfg.lang
+ * (Italian speakers may still want letters, English speakers may still want solfège). Used next to
+ * a feedback answer's absolute note (tr_answer_name), not by the pure trainer/ core, which only
+ * ever deals in relative degree/interval names. */
+static const char *const TR_NOTE_LETTERS[12] = {
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+};
+static const char *const TR_NOTE_SOLFEGE[12] = {
+    "DO", "DO#", "RE", "RE#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI",
+};
+static uint32_t tr_note_name_from(int8_t note, char *buf)
+{
+    int v = (int)note % 12;
+    uint8_t pc = (uint8_t)(v < 0 ? v + 12 : v);
+    return tr_copy_str(buf, tr_cfg.note_names == TR_NOTES_SOLFEGE ? TR_NOTE_SOLFEGE[pc] : TR_NOTE_LETTERS[pc]);
+}
 static void tr_apply_timbre(void)
 {
     apply_preset_to(&trk[TRAINER_TRACK], TR_TIMBRE[tr_cfg.timbre].preset);
@@ -444,9 +463,9 @@ static void tr_advance(void)
  * alongside the RNG seeding), saved once on exit (tr_exit()): no periodic flash writes while
  * playing, matching spec 3.6's "no storage access on the audio path". */
 static const uint8_t TR_PERSIST_TAG[4] = {'T', 'R', 'P', '1'};
-#define TR_PERSIST_HDR 17u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
+#define TR_PERSIST_HDR 18u             /* tag(4) + ex, level, session-length idx, timbre, tempo, fb_vel, lang
                                         * (11) + custom_iv_mask(2) + custom_ch_mask(2) + custom_dg_mask(1)
-                                        * + answer_mode(1) */
+                                        * + answer_mode(1) + note_names(1) */
 #define TR_PERSIST_MAX (TR_PERSIST_HDR + 8u + (uint32_t)TRAINER_STATS_MAX_ITEMS * 12u + 4u * (uint32_t)TRAINER_EX_COUNT)
 
 static void tr_load_persisted(void)
@@ -471,6 +490,7 @@ static void tr_load_persisted(void)
         tr_cfg.custom_ch_mask = (uint32_t)buf[13] | ((uint32_t)buf[14] << 8);
         tr_cfg.custom_dg_mask = buf[15];
         tr_cfg.answer_mode = buf[16] <= (uint8_t)TR_ANSWER_CHOSEN && tr_cfg.ex != TRAINER_EX_MELODY ? buf[16] : 0u;
+        tr_cfg.note_names = buf[17] <= (uint8_t)TR_NOTES_SOLFEGE ? buf[17] : 0u;
     }
 }
 static void tr_save_persisted(void)
@@ -493,6 +513,7 @@ static void tr_save_persisted(void)
     buf[14] = (uint8_t)((tr_cfg.custom_ch_mask >> 8) & 0xFFu);
     buf[15] = (uint8_t)(tr_cfg.custom_dg_mask & 0xFFu);
     buf[16] = (uint8_t)tr_cfg.answer_mode;
+    buf[17] = (uint8_t)tr_cfg.note_names;
     blob = trainer_stats_serialize(&tr_stats, buf + TR_PERSIST_HDR, sizeof(buf) - TR_PERSIST_HDR);
     if (blob)
         st_save(TRAINER_OBJ_ID, buf, (uint32_t)(TR_PERSIST_HDR + blob));
@@ -767,6 +788,13 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
         tr_set_shown_buf[len] = 0;
         tr_set_shown_t0 = fm1_ms;
     }
+    if ((pressed >> panel.btn[B_SCL]) & 1u) {           /* spec 3.8: letters <-> solfège note names */
+        uint32_t len;
+        tr_cfg.note_names = tr_cfg.note_names == TR_NOTES_SOLFEGE ? TR_NOTES_LETTERS : TR_NOTES_SOLFEGE;
+        len = tr_copy_str(tr_set_shown_buf, tr_cfg.note_names == TR_NOTES_SOLFEGE ? "NOTES: DO RE MI" : "NOTES: C D E");
+        tr_set_shown_buf[len] = 0;
+        tr_set_shown_t0 = fm1_ms;
+    }
     { int32_t s = panel_enc(EN_ALGO);                   /* the *next* session's length (no other feedback for
                                                           * it: flash the value briefly, draw_trainer) */
       if (s) { tr_session_length_step(s); tr_len_shown_t0 = fm1_ms; } }
@@ -868,8 +896,20 @@ static void trainer_input(uint32_t pressed, uint32_t notes)
 static const char *tr_answer_name(const trainer_question_t *q, char *buf)
 {
     switch (q->type) {
-    case TRAINER_EX_INTERVAL: return trainer_interval_name(q->answer.interval.semitones);
-    case TRAINER_EX_CHORD: return trainer_chord_quality_name((trainer_chord_quality_t)q->answer.chord.quality);
+    case TRAINER_EX_INTERVAL: {
+        uint32_t len = tr_copy_str(buf, trainer_interval_name(q->answer.interval.semitones));
+        buf[len++] = ' '; buf[len++] = '(';
+        len += tr_note_name_from(q->answer.interval.ref_note, buf + len);
+        buf[len++] = ')'; buf[len] = 0;
+        return buf;
+    }
+    case TRAINER_EX_CHORD: {
+        uint32_t len = tr_note_name_from(q->answer.chord.root_note, buf);
+        buf[len++] = ' ';
+        len += tr_copy_str(buf + len, trainer_chord_quality_name((trainer_chord_quality_t)q->answer.chord.quality));
+        buf[len] = 0;
+        return buf;
+    }
     case TRAINER_EX_MELODY: {
         uint32_t i, len = 0;
         for (i = 0; i < q->answer.melody.note_count; i++) {
@@ -883,7 +923,9 @@ static const char *tr_answer_name(const trainer_question_t *q, char *buf)
         uint32_t len = tr_copy_str(buf, tr_str(TR_S_DEGREE));
         len += tr_copy_str(buf + len, trainer_degree_name((trainer_scale_type_t)q->answer.degree.scale_type,
                                                             q->answer.degree.degree));
-        buf[len] = 0;
+        buf[len++] = ' '; buf[len++] = '(';
+        len += tr_note_name_from(q->answer.degree.target_note, buf + len);
+        buf[len++] = ')'; buf[len] = 0;
         return buf;
     }
     }
